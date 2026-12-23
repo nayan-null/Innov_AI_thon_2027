@@ -11,6 +11,10 @@ _NOT_UNITS = frozenset(
     "november december jan feb mar apr jun jul aug sep sept oct nov dec "
     "north south east west ne nw se sw northeast northwest southeast southwest".split()
 )
+# Units that may be written against the number; "4B" or "12A" are labels, not units.
+_ATTACHED_UNITS = frozenset("km cm mm kg mg ml ft hr hrs min mins sec secs".split())
+# A whole comma-grouped number (western or Indian), never part of a longer list.
+_GROUPED = r"(?<!\d,)\b\d{1,3}(?:(?:,\d{3})+|(?:,\d\d)+,\d{3})(?!,?\d)"
 _DAYS = {
     "mon": "monday", "tue": "tuesday", "tues": "tuesday", "wed": "wednesday",
     "thu": "thursday", "thur": "thursday", "thurs": "thursday", "fri": "friday",
@@ -36,7 +40,7 @@ def normalise(ans: str) -> str:
     s = s.replace("**", "").replace("__", "").replace("`", "")
     s = _strip_edges(" ".join(s.split()))
     s = _strip_edges(re.sub(r"^(?:a|an|the) ", "", s))
-    s = re.sub(r"\b\d{1,3}(?:,\d\d)*,\d{3}(?!\d)", lambda m: m[0].replace(",", ""), s)
+    s = re.sub(_GROUPED, lambda m: m[0].replace(",", ""), s)
     s = _strip_units(s)
 
     if s in _DAYS:
@@ -64,9 +68,10 @@ def _strip_edges(s: str) -> str:
 def _strip_units(s: str) -> str:
     s = re.sub(r"^(-?)(?:[$£€₹¥]|(?:rs\.?|inr)(?![a-z])) ?(?=-?\.?\d)", r"\1", s)
     s = re.sub(r"(?<=\d) ?(?:%|°|km/h|m/s)$", "", s)
-    m = re.fullmatch(rf"({_NUMBER}) ?([a-z]+)", s)
-    if m and m[2] not in _NOT_UNITS:
-        return m[1]
+    if m := re.fullmatch(rf"({_NUMBER})( ?)([a-z]+)", s):
+        number, space, word = m.groups()
+        if word not in _NOT_UNITS and (space or word in _ATTACHED_UNITS):
+            return number
     return s
 
 
