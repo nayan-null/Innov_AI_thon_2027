@@ -34,8 +34,17 @@ LORA_TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", 
 LIBRARIES = ["torch", "transformers", "peft", "trl", "accelerate", "datasets"]
 
 
+GZIP_MAGIC = b"\x1f\x8b"
+
+
 def read_rows(path: Path) -> list[dict]:
-    with gzip.open(path, "rt", encoding="utf-8") as f:
+    """Rows from a .jsonl.gz or a plain .jsonl.
+
+    Decided by the file's first two bytes, not its name: Kaggle unpacks a
+    gzipped file in a dataset and serves it under the bare name.
+    """
+    opener = gzip.open if path.read_bytes()[:2] == GZIP_MAGIC else open
+    with opener(path, "rt", encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
 
 

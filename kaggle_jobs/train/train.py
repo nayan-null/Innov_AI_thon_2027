@@ -31,7 +31,8 @@ MERGE_RESERVE_SECONDS = 20 * 60
 KILL_GRACE_SECONDS = 45
 BATCH_SIZE = 4  # per card; 8 ran out of memory on 2,048-token rows
 EXTRA_PACKAGES = ["trl==1.20.0", "accelerate", "datasets"]
-DATA_NAME = "main.jsonl.gz"
+# Kaggle unpacks a gzipped dataset file and serves it under the bare name.
+DATA_NAMES = ("main.jsonl.gz", "main.jsonl")
 
 
 def write_json(path: Path, content: dict) -> None:
@@ -142,10 +143,11 @@ def find_source(tmp: Path) -> Path:
 def find_data(source: Path) -> Path:
     """The built training file, from the dataset or from the unpacked source."""
     for folder in (INPUT, source):
-        found = sorted(path for path in folder.rglob(DATA_NAME) if path.is_file())
-        if found:
-            return found[0]
-    raise FileNotFoundError(f"{DATA_NAME} is in neither {INPUT} nor {source}")
+        for name in DATA_NAMES:
+            found = sorted(path for path in folder.rglob(name) if path.is_file())
+            if found:
+                return found[0]
+    raise FileNotFoundError(f"none of {DATA_NAMES} is in {INPUT} or {source}")
 
 
 def environment(source: Path, tmp: Path, **extra) -> dict:

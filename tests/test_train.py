@@ -16,7 +16,7 @@ from train import sft
 from train.merge import merge
 from train.runlog import sha256_file, write_logs
 from train.sft import (
-    accumulation_steps, make_trainer, sample_rows, tokenize_row, tokenize_rows,
+    accumulation_steps, make_trainer, read_rows, sample_rows, tokenize_row, tokenize_rows,
 )
 
 MODEL = "trl-internal-testing/tiny-Qwen3ForCausalLM"
@@ -264,3 +264,14 @@ def test_smoke_train_merge(tokenizer, tmp_path):
         merged_logits = merged(ids).logits
     assert (adapter_logits - base_logits).abs().max() > 1e-2
     assert (merged_logits - adapter_logits).abs().max() < 1e-3
+
+
+def test_read_rows_takes_a_plain_jsonl(tmp_path):
+    """Kaggle unpacks a gzipped dataset file and serves it under the bare name."""
+    row = {"family": "f", "level": 1, "prompt": "p", "trace": "t\nANSWER: 1", "answer": "1"}
+    plain = tmp_path / "main.jsonl"
+    plain.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    zipped = tmp_path / "main.jsonl.gz"
+    with gzip.open(zipped, "wt", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+    assert read_rows(plain) == [row] == read_rows(zipped)
