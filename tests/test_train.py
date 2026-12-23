@@ -12,6 +12,8 @@ from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from prompting import CHAT_KWARGS, build_messages
+from train import sft
+from train.merge import merge
 from train.runlog import sha256_file, write_logs
 from train.sft import (
     accumulation_steps, make_trainer, sample_rows, tokenize_row, tokenize_rows,
@@ -74,6 +76,69 @@ def test_over_long_rows_are_dropped_and_counted(tokenizer):
 
     assert dropped == 1
     assert examples == [tokenize_row(tokenizer, short)] * 2
+
+
+@pytest.mark.parametrize("trace", ["Ann is taller.\nANSWER: Al", "Ann is taller.", "ANSWER: Bo\nSo Bo."])
+def test_trace_must_end_with_its_answer(tokenizer, trace):
+    with pytest.raises(ValueError, match="ANSWER: Bo"):
+        tokenize_row(tokenizer, make_row(trace=trace))
+
+
+def write_rows(path, rows):
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        f.writelines(json.dumps(row) + "\n" for row in rows)
+
+
+def cached_revision():
+    return sft.base_revision(MODEL)
+
+
+def test_several_gpus_without_the_launcher_are_refused(monkeypatch, tmp_path):
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.delenv("WORLD_SIZE", raising=False)
+    # Refused before the data is even read.
+    with pytest.raises(RuntimeError, match=r"torch\.distributed\.run"):
+        sft.main(["--data", str(tmp_path / "none"), "--model", MODEL, "--out", str(tmp_path)])
+
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    sft.check_launcher()
+
+
+def test_ddp_does_not_search_for_unused_parameters(tokenizer, tmp_path):
+    trainer = make_trainer(MODEL, [tokenize_row(tokenizer, make_row())], tmp_path, tokenizer)
+    assert trainer.args.ddp_find_unused_parameters is False
+
+
+def test_revision_is_used_to_load_the_base_model(tokenizer, tmp_path):
+    examples = [tokenize_row(tokenizer, make_row())]
+    # transformers reports a missing revision as either of these.
+    with pytest.raises((OSError, ValueError)):
+        make_trainer(MODEL, examples, tmp_path, tokenizer, revision="0" * 40)
+    with pytest.raises((OSError, ValueError)):
+        merge(tmp_path, MODEL, tmp_path / "merged", revision="0" * 40)
+
+
+def test_logs_are_written_before_training_and_at_every_save(monkeypatch, tmp_path):
+    data = tmp_path / "train.jsonl.gz"
+    write_rows(data, [make_row()] * 64)
+    written = []
+
+    def record(dir, config, history, gpu_hours, weight_sha256):
+        written.append((config["steps"], sum("loss" in entry for entry in history)))
+        write_logs(dir, config, history, gpu_hours, weight_sha256)
+
+    monkeypatch.setattr(sft, "write_logs", record)
+    monkeypatch.setattr(sft, "SAVE_STEPS", 1)
+    revision = cached_revision()
+    sft.main(["--data", str(data), "--model", MODEL, "--out", str(tmp_path / "out"),
+              "--max-steps", "2", "--revision", revision])
+
+    # Before the first step, at both checkpoint saves, and at the end.
+    assert written == [(0, 0), (1, 1), (2, 2), (2, 2)]
+    config = json.loads((tmp_path / "out/logs/config.json").read_text())
+    assert config["base_model_revision"] == config["requested_revision"] == revision
+    assert config["train_seconds"] > 0
+    assert (tmp_path / "out/logs/hardware.json").exists()
 
 
 def test_max_rows_takes_a_seeded_sample():
@@ -146,13 +211,14 @@ def test_smoke_train_merge(tokenizer, tmp_path):
     rows = [make_row(trace=f"Step {i}: Ann is taller.\nANSWER: Bo") for i in range(40)]
     rows.append(make_row(trace="so " * 2100 + "\nANSWER: Bo"))
     data = tmp_path / "train.jsonl.gz"
-    with gzip.open(data, "wt", encoding="utf-8") as f:
-        f.writelines(json.dumps(row) + "\n" for row in rows)
+    write_rows(data, rows)
     out, weights = tmp_path / "out", tmp_path / "weights"
     logs = out / "logs"
 
     # A high learning rate, so that the adapter visibly changes the logits in 4 steps.
-    train = ("train.sft", "--data", data, "--model", MODEL, "--max-steps", 4, "--lr", 1e-2)
+    revision = cached_revision()
+    train = ("train.sft", "--data", data, "--model", MODEL, "--max-steps", 4, "--lr", 1e-2,
+             "--revision", revision)
     run_module(*train, "--out", out)
 
     checkpoint = out / "checkpoint-4"
@@ -175,7 +241,9 @@ def test_smoke_train_merge(tokenizer, tmp_path):
         checkpoint / "adapter_model.safetensors"
     )
 
-    run_module("train.merge", "--adapter", checkpoint, "--model", MODEL, "--out", weights, "--logs", logs)
+    run_module("train.merge", "--adapter", checkpoint, "--model", MODEL, "--out", weights,
+               "--logs", logs, "--revision", revision)
+    assert json.loads((logs / "config.json").read_text())["merge_base_model_revision"] == revision
 
     assert not list(weights.glob("adapter*"))
     assert (logs / "weights.sha256").read_text() == "".join(
