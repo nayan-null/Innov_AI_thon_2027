@@ -126,15 +126,18 @@ def build(config: dict) -> list[dict]:
     return rows
 
 
-def proxies(trained: list[str], held_out: list[str]) -> dict[str, list[dict]]:
+def proxies(trained: list[str], held_out: list[str],
+            exclude: set[str] | None = None) -> dict[str, list[dict]]:
     """The local stand-ins for the three terms of the competition's objective.
 
     `seen` imitates the given data, `harder` is level 6 of the families trained
     on, and `unseen` is whole families never trained on. Each draws from its own
-    seed range.
+    seed range, but that is not enough on its own: two seeds can still draw the
+    same puzzle with different people. Pass `exclude`, the fingerprints of the
+    training rows, so a proxy item is never something the model was taught.
     """
     out = {}
-    taken: set[str] = set()
+    taken: set[str] = set(exclude or ())
     out["seen"] = [
         row for number, name in enumerate(sorted(trained))
         for row in draw(name, SEEN_PER_FAMILY, SEEN_LEVELS, None,
@@ -153,10 +156,18 @@ def proxies(trained: list[str], held_out: list[str]) -> dict[str, list[dict]]:
     return out
 
 
+def fingerprints(rows: list[dict]) -> set[str]:
+    return {fingerprint(row["prompt"]) for row in rows}
+
+
+def read_rows(path: Path) -> list[dict]:
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
 def leaks(rows: list[dict], proxy: list[dict]) -> list[str]:
     """Prompts that appear both in training and in a proxy."""
-    trained = {fingerprint(row["prompt"]) for row in rows}
-    return sorted({fingerprint(row["prompt"]) for row in proxy} & trained)
+    return sorted(fingerprints(proxy) & fingerprints(rows))
 
 
 def trace_budget(rows: list[dict]) -> dict:
@@ -192,12 +203,18 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", type=Path)
     parser.add_argument("--proxies", action="store_true")
+    parser.add_argument("--exclude", type=Path,
+                        help="a built training file whose puzzles the proxies must avoid")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
     if args.proxies:
         config = json.loads(args.config.read_text()) if args.config else {}
-        made = proxies(config.get("families", sorted(FAMILIES)), config.get("held_out", []))
+        avoid = fingerprints(read_rows(args.exclude)) if args.exclude else set()
+        if args.proxies and not args.exclude:
+            print("WARNING: no --exclude, so a proxy item may be a training puzzle")
+        made = proxies(config.get("families", sorted(FAMILIES)),
+                       config.get("held_out", []), avoid)
         for name, rows in made.items():
             if rows:
                 written = write_rows(args.out / f"{name}.jsonl.gz", rows)

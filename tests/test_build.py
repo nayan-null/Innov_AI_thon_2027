@@ -17,6 +17,7 @@ from puzzles.build import (
     build,
     draw,
     fingerprint,
+    fingerprints,
     leaks,
     proxies,
     trace_budget,
@@ -94,11 +95,13 @@ def test_fingerprint_keeps_numbers_and_operators():
 
 
 def test_proxies_do_not_share_a_puzzle_with_training():
+    """Disjoint seed ranges are not enough: two seeds can draw the same puzzle."""
     trained = sorted(FAMILIES)[:2]
     rows = build(_config(families=trained, rows=20))
-    made = proxies(trained, [])
+    made = proxies(trained, [], fingerprints(rows))
     for name, proxy in made.items():
         assert not leaks(rows, proxy), f"{name} shares a puzzle with training"
+
 
 
 def test_the_harder_proxy_is_all_level_six():
