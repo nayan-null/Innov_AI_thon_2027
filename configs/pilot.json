@@ -1,0 +1,18 @@
+{
+  "name": "pilot",
+  "rows": 1800,
+  "families": [
+    "arithmetic",
+    "blood_relations",
+    "clock_calendar",
+    "coding",
+    "direction",
+    "ranking",
+    "scheduling",
+    "seating",
+    "series"
+  ],
+  "held_out": [],
+  "levels": [1, 2, 3, 4, 5],
+  "seed_base": 500000
+}
