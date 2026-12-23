@@ -110,6 +110,27 @@ class LogCallback(TrainerCallback):
     on_save = on_train_begin
 
 
+class ProgressCallback(TrainerCallback):
+    """Rewrites `path` on rank 0 after every step, with the steps done and the time they took.
+
+    A run that is stopped before it ends still shows how fast it was going.
+    """
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        self.started = time.monotonic()
+
+    def on_step_end(self, args, state, control, **kwargs):
+        if state.is_world_process_zero:
+            progress = {"steps": state.global_step, "train_seconds": time.monotonic() - self.started}
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.path.with_name(self.path.name + ".tmp")
+            temporary.write_text(json.dumps(progress) + "\n")
+            os.replace(temporary, self.path)
+
+
 def make_trainer(model: str, examples: list[dict], out_dir: Path, tokenizer, lr: float = 1e-4,
                  seed: int = 0, batch_size: int = 8, max_steps: int | None = None,
                  revision: str | None = None) -> SFTTrainer:
@@ -206,6 +227,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # Written during training too, so that a run that dies still has its logs.
     trainer.add_callback(LogCallback(save_logs))
+    trainer.add_callback(ProgressCallback(args.out / "progress.json"))
     result = trainer.train()
     if trainer.is_world_process_zero():
         save_logs(train_seconds=result.metrics["train_runtime"])

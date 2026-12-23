@@ -1,3 +1,4 @@
+import hashlib
 import json
 import random
 import subprocess
@@ -6,6 +7,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
+import torch
 from transformers import AutoTokenizer
 
 import solve
@@ -79,7 +81,17 @@ def test_source_is_found_however_kaggle_mounts_it(monkeypatch, tmp_path, layout)
         (folder / "train/sft.py").write_text("")
     monkeypatch.setattr(speed, "INPUT", tmp_path / "input")
 
-    assert (speed.find_source(tmp_path / "tmp") / "train/sft.py").is_file()
+    source, digest = speed.find_source(tmp_path / "tmp")
+
+    assert (source / "train/sft.py").is_file()
+    # Which code ran: the tarball's hash, or one over the files if Kaggle unpacked it.
+    if layout == "tarball":
+        expected = hashlib.sha256((dataset / "source.tar.gz").read_bytes()).hexdigest()
+        assert digest == {"source_tarball_sha256": expected}
+    else:
+        assert digest == {"source_files_sha256": speed.tree_sha256(source)}
+        (source / "train/sft.py").write_text("changed")
+        assert speed.tree_sha256(source) != digest["source_files_sha256"]
 
 
 @pytest.mark.parametrize("working, tried", [
@@ -107,6 +119,174 @@ def test_environment_falls_back_until_one_installs(monkeypatch, tmp_path, workin
     pins = Path(install[install.index("-r") + 1]).read_text()
     assert ("vllm==0.32.0" in pins) == (not working.endswith("no_vllm"))
     assert "torch==2.13.0" in pins
+
+
+def test_results_record_which_source_ran(monkeypatch, tmp_path):
+    monkeypatch.setattr(speed, "INPUT", tmp_path / "input")
+    (tmp_path / "input").mkdir()
+    pack(tmp_path / "input")
+    monkeypatch.setattr(speed, "run_job", lambda space: None)
+
+    speed.main(["--work", str(tmp_path / "work"), "--tmp", str(tmp_path / "tmp")])
+
+    results = json.loads((tmp_path / "work/results.json").read_text())
+    expected = hashlib.sha256((tmp_path / "input/source.tar.gz").read_bytes()).hexdigest()
+    assert results["source_tarball_sha256"] == expected
+
+
+def test_facts_keeps_the_driver_report_when_the_devices_cannot_be_read(monkeypatch, tmp_path):
+    def too_old(index):
+        raise RuntimeError("The NVIDIA driver on your system is too old")
+
+    monkeypatch.setattr(speed, "nvidia_smi", lambda: "Driver Version: 470")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", too_old)
+
+    with pytest.raises(RuntimeError, match="too old"):
+        speed.facts({}, tmp_path / "facts.json")
+
+    facts = json.loads((tmp_path / "facts.json").read_text())
+    assert facts["nvidia_smi"] == "Driver Version: 470"
+    assert facts["torch"] == torch.__version__ and "torch_cuda" in facts
+
+
+def test_driver_is_recorded_before_the_environment_is_built(monkeypatch, tmp_path):
+    space = speed.Workspace(job(tmp_path), ROOT, tmp_path, dry_run=False)
+    monkeypatch.setattr(speed, "nvidia_smi", lambda: "Driver Version: 570")
+    monkeypatch.setattr(speed, "build_environment", lambda space: False)
+
+    speed.run_job(space)
+
+    results = json.loads((tmp_path / "results.json").read_text())
+    assert results["nvidia_smi"] == "Driver Version: 570"
+
+
+# Stands for a training run that is too slow: it reports 12 steps in 60 s, then hangs.
+SLOW_PYTHON = """#!{python}
+import json, pathlib, sys, time
+if len(sys.argv) == 1:
+    sys.exit()
+out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
+out.mkdir(parents=True)
+(out / "progress.json").write_text(json.dumps({{"steps": 12, "train_seconds": 60.0}}))
+time.sleep(60)
+"""
+
+
+def test_slow_training_still_gives_a_partial_speed(monkeypatch, tmp_path):
+    monkeypatch.setattr(speed, "gpu_memory", lambda: None)
+    fake = tmp_path / "python"
+    fake.write_text(SLOW_PYTHON.format(python=sys.executable))
+    fake.chmod(0o755)
+    # macOS checks a new script on its first run, which can outlast the timeout below.
+    subprocess.run([fake], check=True)
+    space = speed.Workspace(job(tmp_path), ROOT, tmp_path, dry_run=False, python=str(fake))
+
+    assert speed.train(space, "sft", "rows", 60, 600, {"name": "m", "revision": "abc"}, 3) is None
+
+    record = stages(tmp_path)["sft"]
+    assert record["status"] == "timeout"
+    assert (record["partial_steps"], record["partial_train_seconds"]) == (12, 60.0)
+    assert record["partial_tokens_per_s"] == 12 * 32 * 600 / 60
+    assert "tokens_per_s" not in record
+
+
+@pytest.mark.parametrize("requested, budget, reserve, given, shortened", [
+    (100, 600, 0, 100, False),
+    (1000, 600, 0, 600, True),
+    (1000, 600, 400, 200, True),
+])
+def test_each_stage_records_its_timeout(tmp_path, requested, budget, reserve, given, shortened):
+    run = job(tmp_path, budget=budget)
+
+    assert run.stage("s", python("pass"), timeout=requested, reserve=reserve)
+
+    record = stages(tmp_path)["s"]
+    assert record["timeout_seconds"] == pytest.approx(given, abs=2)
+    assert record["shortened_by_budget"] is shortened
+
+
+def test_a_stage_cannot_use_the_time_reserved_for_later_ones(tmp_path):
+    run = job(tmp_path, budget=600)
+
+    assert not run.stage("s", python("pass"), timeout=100, reserve=590)
+    assert stages(tmp_path)["s"]["status"] == "skipped"
+    assert "reserved" in stages(tmp_path)["s"]["error"]
+
+
+@pytest.mark.parametrize("readings, start", [
+    ([{"0": 9000}, {"0": 9000}, {"0": 3}], {"0": 3}),
+    ([{"0": 9000}], {"0": 9000}),  # never released: go on, and say so
+])
+def test_gpu_stages_wait_for_the_memory_to_be_released(monkeypatch, tmp_path, readings, start):
+    remaining = list(readings)
+    monkeypatch.setattr(
+        speed, "gpu_memory", lambda: remaining.pop(0) if len(remaining) > 1 else remaining[0]
+    )
+    monkeypatch.setattr(speed, "RELEASE_SECONDS", 0.5)
+    monkeypatch.setattr(speed, "POLL_SECONDS", 0.01)
+
+    job(tmp_path).stage("s", python("pass"), timeout=60, gpu=True)
+
+    assert stages(tmp_path)["s"]["start_memory_mib"] == start
+
+
+def run_with_fake_stages(monkeypatch, tmp_path, out_of_memory=()):
+    """run_job with every stage faked; returns the records and each stage's arguments."""
+    space = speed.Workspace(job(tmp_path, budget=6600), ROOT, tmp_path, dry_run=False)
+    calls = {}
+
+    def build(space):
+        space.vllm, space.python_version = True, "3.13.9"
+        return True
+
+    def stage(name, *commands, **kwargs):
+        calls[name] = kwargs
+        record = space.job.results["stages"][name] = {"status": "ok"}
+        if name in out_of_memory:
+            (tmp_path / "logs" / f"{name}.log").write_text("CUDA out of memory")
+            record["status"] = "failed"
+            return False
+        if name == "facts":
+            record["gpus"] = [{}, {}]
+        elif name == "download":
+            record.update(path=str(tmp_path), revision="abc")
+        elif name.startswith("sft"):
+            logs = tmp_path / name / "logs"
+            logs.mkdir(parents=True)
+            (logs / "config.json").write_text(json.dumps({"steps": 5, "train_seconds": 10}))
+        return True
+
+    monkeypatch.setattr(speed, "nvidia_smi", lambda: None)
+    monkeypatch.setattr(speed, "build_environment", build)
+    monkeypatch.setattr(space.job, "stage", stage)
+    speed.run_job(space)
+    return space.job.results["stages"], calls
+
+
+@pytest.mark.parametrize("out_of_memory, sft_stages, batch", [
+    ((), ["sft_600", "sft_2048"], 8),
+    (("sft_600",), ["sft_600", "sft_600_batch4", "sft_2048"], 4),
+])
+def test_long_rows_start_at_the_batch_size_that_worked(
+    monkeypatch, tmp_path, out_of_memory, sft_stages, batch
+):
+    records, _ = run_with_fake_stages(monkeypatch, tmp_path, out_of_memory)
+
+    assert [name for name in records if name.startswith("sft")] == sft_stages
+    assert records["sft_2048"]["batch_size"] == batch
+
+
+def test_training_leaves_time_for_vllm_and_gpu_stages_wait(monkeypatch, tmp_path):
+    records, calls = run_with_fake_stages(monkeypatch, tmp_path)
+
+    for name in ("sft_600", "sft_2048"):
+        assert calls[name]["reserve"] >= calls["merge"]["reserve"] >= speed.VLLM_RESERVE_SECONDS
+    assert not calls["vllm_speed"].get("reserve")
+    assert [name for name, kwargs in calls.items() if kwargs.get("gpu")] == [
+        "sft_600", "sft_2048", "vllm_speed", "vllm_lora", "transformers",
+    ]
+    assert records["vllm_speed"]["python"] == records["vllm_lora"]["python"] == "3.13.9"
 
 
 def test_solve_and_the_speed_test_share_the_engine_arguments(monkeypatch, tmp_path):

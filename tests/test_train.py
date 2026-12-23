@@ -139,6 +139,9 @@ def test_logs_are_written_before_training_and_at_every_save(monkeypatch, tmp_pat
     assert config["base_model_revision"] == config["requested_revision"] == revision
     assert config["train_seconds"] > 0
     assert (tmp_path / "out/logs/hardware.json").exists()
+    # Kept up to date after every step, outside logs/, so a run that is stopped shows its speed.
+    progress = json.loads((tmp_path / "out/progress.json").read_text())
+    assert progress["steps"] == 2 and progress["train_seconds"] > 0
 
 
 def test_max_rows_takes_a_seeded_sample():

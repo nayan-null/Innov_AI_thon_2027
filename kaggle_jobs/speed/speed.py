@@ -9,6 +9,7 @@ results.json after every one. The same file is the code of each stage.
 
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import random
@@ -26,6 +27,15 @@ MODEL = "Qwen/Qwen3-1.7B"
 TINY_MODEL = "trl-internal-testing/tiny-Qwen3ForCausalLM"  # for the dry run
 INPUT = Path("/kaggle/input")
 BUDGET_SECONDS = 110 * 60  # for the whole job; push with `-t 7200` as a backstop
+# Kept free of training, so that a slow run cannot starve what comes after it.
+VLLM_RESERVE_SECONDS = 20 * 60
+MERGE_RESERVE_SECONDS = 5 * 60
+# torch.distributed.run's workers are in sessions of their own, so only the launcher
+# can stop them, and it gives them 30 s before it kills them.
+KILL_GRACE_SECONDS = 45
+RELEASE_SECONDS = 60  # the longest wait for GPU memory to be freed before a stage
+FREE_MIB = 500  # a card using no more than this counts as free
+POLL_SECONDS = 2
 EFFECTIVE_BATCH = 32  # as in train.sft
 ROW_TOKENS = 600
 LONG_ROW_TOKENS = 2048
@@ -41,6 +51,8 @@ NOTES = [
     "it includes memory the process has cached.",
     "vLLM throughput is measured with ignore_eos=True, so every output has exactly "
     "max_tokens tokens. Real outputs stop earlier.",
+    "partial_tokens_per_s is from a training run that did not finish. It includes the "
+    "first steps' warm-up, so do not mix it with tokens_per_s.",
 ]
 
 
@@ -58,6 +70,37 @@ def tail(path: Path, characters: int = 3000) -> str:
     return path.read_text(errors="replace")[-characters:]
 
 
+def nvidia_smi() -> str | None:
+    """The driver's own report; None without the tool."""
+    try:
+        done = subprocess.run(["nvidia-smi"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout + done.stderr
+
+
+def gpu_memory() -> dict[str, int] | None:
+    """MiB in use on each card; None if it cannot be asked."""
+    query = ["nvidia-smi", "--query-gpu=index,memory.used", "--format=csv,noheader,nounits"]
+    try:
+        lines = subprocess.run(
+            query, capture_output=True, text=True, timeout=10, check=True
+        ).stdout.splitlines()
+        return {index: int(used) for index, used in (line.split(",") for line in lines)}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def wait_for_free_gpus() -> dict[str, int] | None:
+    """Wait a while for the last stage's memory to be released; the last reading."""
+    deadline = time.monotonic() + RELEASE_SECONDS
+    while True:
+        used = gpu_memory()
+        if not used or max(used.values()) <= FREE_MIB or time.monotonic() >= deadline:
+            return used
+        time.sleep(POLL_SECONDS)
+
+
 class MemoryWatch:
     """The highest memory use of each GPU while the block runs; None without GPUs."""
 
@@ -73,20 +116,11 @@ class MemoryWatch:
         self._thread.join()
 
     def _poll(self):
-        query = ["nvidia-smi", "--query-gpu=index,memory.used", "--format=csv,noheader,nounits"]
         while not self._stop.is_set():
-            try:
-                lines = subprocess.run(
-                    query, capture_output=True, text=True, timeout=10, check=True
-                ).stdout.splitlines()
-                for index, used in (line.split(",") for line in lines):
-                    self.peak = self.peak or {}
-                    self.peak[index] = max(self.peak.get(index, 0), int(used))
-            except FileNotFoundError:
-                return  # no nvidia-smi on this machine
-            except (OSError, ValueError, subprocess.SubprocessError):
-                pass  # a busy driver can fail one query
-            self._stop.wait(2)
+            for index, used in (gpu_memory() or {}).items():
+                self.peak = self.peak or {}
+                self.peak[index] = max(self.peak.get(index, 0), used)
+            self._stop.wait(POLL_SECONDS)
 
 
 def signal_group(process: subprocess.Popen, number: int) -> None:
@@ -115,19 +149,28 @@ class Job:
         self.save()
 
     def stage(self, name: str, *commands: list, timeout: float, result: Path | None = None,
-              env: dict | None = None, cwd: Path | None = None) -> bool:
+              env: dict | None = None, cwd: Path | None = None, reserve: float = 0,
+              gpu: bool = False) -> bool:
         """Run the commands in turn under one timeout. True if all of them succeeded.
 
         `result` is a JSON file that the stage writes; whatever is in it is
-        recorded, even if the stage then fails.
+        recorded, even if the stage then fails. `reserve` seconds of the budget are
+        left for later stages. A `gpu` stage first waits for the cards to be free.
         """
-        remaining = self.deadline - time.monotonic()
+        start_memory = wait_for_free_gpus() if gpu else None
+        remaining = self.deadline - time.monotonic() - reserve
         if remaining < 60:
-            self.skip(name, "the time budget is used up")
+            self.skip(name, "the time left is reserved for later stages" if reserve
+                      else "the time budget is used up")
             return False
+        shortened = remaining < timeout
         timeout = min(timeout, remaining)
         log = self.work / "logs" / f"{name}.log"
-        record = self.results["stages"][name] = {"status": "running"}
+        record = self.results["stages"][name] = {
+            "status": "running", "timeout_seconds": round(timeout), "shortened_by_budget": shortened,
+        }
+        if start_memory:
+            record["start_memory_mib"] = start_memory
         self.save()
         print(f"== {name}: up to {timeout:.0f} s", flush=True)
         if result:
@@ -166,7 +209,7 @@ class Job:
         except subprocess.TimeoutExpired:
             signal_group(process, signal.SIGTERM)
             try:
-                process.wait(timeout=15)
+                process.wait(timeout=KILL_GRACE_SECONDS)
             except subprocess.TimeoutExpired:
                 pass
             return "timeout"
@@ -175,8 +218,20 @@ class Job:
             process.wait()
 
 
-def find_source(tmp: Path) -> Path:
-    """Unpack the source dataset. Kaggle may already have unpacked the tarball."""
+def tree_sha256(folder: Path) -> str:
+    """One hash over the names and contents of the files in `folder`."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        content = hashlib.sha256(path.read_bytes()).hexdigest()
+        digest.update(f"{path.relative_to(folder).as_posix()}\0{content}\n".encode())
+    return digest.hexdigest()
+
+
+def find_source(tmp: Path) -> tuple[Path, dict]:
+    """Unpack the source dataset, and say which code it is.
+
+    Kaggle may already have unpacked the tarball; then the files are hashed instead.
+    """
     source = tmp / "src"
     shutil.rmtree(source, ignore_errors=True)
     # A folder can carry the tarball's name.
@@ -184,10 +239,11 @@ def find_source(tmp: Path) -> Path:
     if tarballs:
         with tarfile.open(tarballs[0]) as tar:
             tar.extractall(source, filter="data")
-        return source
+        tarball_sha256 = hashlib.sha256(tarballs[0].read_bytes()).hexdigest()
+        return source, {"source_tarball_sha256": tarball_sha256}
     for trainer in sorted(INPUT.rglob("train/sft.py")):
         shutil.copytree(trainer.parent.parent, source)
-        return source
+        return source, {"source_files_sha256": tree_sha256(source)}
     raise FileNotFoundError(f"the source dataset is not under {INPUT}")
 
 
@@ -198,6 +254,8 @@ class Workspace:
     tmp: Path
     dry_run: bool
     python: str = sys.executable  # the pinned environment's, once it is built
+    python_version: str | None = None
+    vllm: bool = False  # whether the environment has it
 
     def env(self, **extra) -> dict:
         env = {k: v for k, v in os.environ.items() if k not in ("MPLBACKEND", "PYTHONHOME")}
@@ -208,19 +266,21 @@ class Workspace:
         return env
 
     def run(self, name: str, command: list, timeout: float, result: Path | None = None,
-            **env) -> bool:
+            reserve: float = 0, gpu: bool = False, **env) -> bool:
         return self.job.stage(
-            name, command, timeout=timeout, result=result, env=self.env(**env), cwd=self.source
+            name, command, timeout=timeout, result=result, env=self.env(**env), cwd=self.source,
+            reserve=reserve, gpu=gpu,
         )
 
-    def own_stage(self, name: str, function: str, params: dict, timeout: float, **env) -> dict | None:
+    def own_stage(self, name: str, function: str, params: dict, timeout: float,
+                  gpu: bool = False, **env) -> dict | None:
         """Run a function of this file in the environment's Python; its record if it succeeded."""
         out = self.tmp / f"{name}.json"
         command = [
             self.python, self.source / "kaggle_jobs/speed/speed.py", "--stage", function,
             "--params", json.dumps(params), "--out", out,
         ]
-        ok = self.run(name, command, timeout, result=out, **env)
+        ok = self.run(name, command, timeout, result=out, gpu=gpu, **env)
         return self.job.results["stages"][name] if ok else None
 
 
@@ -230,7 +290,9 @@ def build_environment(space: Workspace) -> bool:
     As a last resort 3.13 without vLLM, so that training is still measured.
     """
     if space.dry_run:
-        return space.own_stage("check_env", "check_env", {"vllm": False}, 300) is not None
+        record = space.own_stage("check_env", "check_env", {"vllm": False}, 300)
+        space.python_version = record and record["python"]
+        return record is not None
 
     requirements = (space.source / "requirements.txt").read_text().splitlines()
     env = space.env(
@@ -258,7 +320,8 @@ def build_environment(space: Workspace) -> bool:
             timeout=900, result=out, env=env, cwd=space.source,
         )
         if installed:
-            space.python = python
+            space.python, space.vllm = python, with_vllm
+            space.python_version = space.job.results["stages"].get(name, {}).get("python")
             space.job.results["environment"] = name
             # The exact versions installed, in logs/freeze.log.
             space.job.stage("freeze", [*uv, "pip", "freeze", "--python", python], timeout=60, env=env)
@@ -268,8 +331,8 @@ def build_environment(space: Workspace) -> bool:
 
 
 def train(space: Workspace, name: str, rows: str, steps: int, row_tokens: int, model: dict,
-          timeout: float) -> tuple[Path, dict] | None:
-    """Train on two cards, again at batch size 4 if out of memory.
+          timeout: float, batch_size: int = 8, reserve: float = 0) -> tuple[Path, dict] | None:
+    """Train on two cards; from batch size 8, again at 4 if out of memory.
 
     Returns the checkpoint and the stage's record, or None if neither attempt worked.
     """
@@ -278,7 +341,10 @@ def train(space: Workspace, name: str, rows: str, steps: int, row_tokens: int, m
     launcher = [] if space.dry_run else [
         "-m", "torch.distributed.run", "--standalone", "--nproc_per_node", "2",
     ]
-    for attempt, batch_size in ((name, 8), (f"{name}_batch4", 4)):
+    attempts = [(name, batch_size)]
+    if batch_size > 4:
+        attempts.append((f"{name}_batch4", 4))
+    for attempt, batch_size in attempts:
         out = space.tmp / attempt
         command = [
             space.python, *launcher, "-m", "train.sft", "--data", rows, "--model", model["name"],
@@ -286,7 +352,7 @@ def train(space: Workspace, name: str, rows: str, steps: int, row_tokens: int, m
         ]
         if model["revision"]:
             command += ["--revision", model["revision"]]
-        ok = space.run(attempt, command, timeout)
+        ok = space.run(attempt, command, timeout, reserve=reserve, gpu=True)
         record = space.job.results["stages"][attempt]
         record["batch_size"] = batch_size
         logs = out / "logs"
@@ -299,6 +365,13 @@ def train(space: Workspace, name: str, rows: str, steps: int, row_tokens: int, m
             record["tokens_per_s"] = (
                 config["steps"] * EFFECTIVE_BATCH * row_tokens / config["train_seconds"]
             )
+        elif (out / "progress.json").exists():
+            progress = json.loads((out / "progress.json").read_text())
+            record["partial_steps"] = progress["steps"]
+            record["partial_train_seconds"] = progress["train_seconds"]
+            record["partial_tokens_per_s"] = (
+                progress["steps"] * EFFECTIVE_BATCH * row_tokens / progress["train_seconds"]
+            )
         space.job.save()
         if ok:
             return out / f"checkpoint-{record['steps']}", record
@@ -310,12 +383,15 @@ def train(space: Workspace, name: str, rows: str, steps: int, row_tokens: int, m
 
 def run_job(space: Workspace) -> None:
     job, tmp = space.job, space.tmp
+    # With Kaggle's own tools, so the driver is known even if every install fails.
+    job.results["nvidia_smi"] = nvidia_smi()
+    job.save()
     if not build_environment(space):
         return
     facts = space.own_stage("facts", "facts", {}, 300)
     gpus = len(facts["gpus"]) if facts else 0
     if not space.dry_run and gpus == 0:
-        job.skip("gpu_stages", "PyTorch sees no GPU; compare the driver and CUDA versions in facts")
+        job.skip("gpu_stages", "PyTorch cannot use a GPU; see the facts stage and nvidia_smi")
         return
 
     name = TINY_MODEL if space.dry_run else MODEL
@@ -333,20 +409,26 @@ def run_job(space: Workspace) -> None:
         ],
     }, 600)
 
+    vllm_reserve = VLLM_RESERVE_SECONDS if space.vllm else 0
+    train_reserve = vllm_reserve + MERGE_RESERVE_SECONDS
     adapter = None
     if not rows or (gpus < 2 and not space.dry_run):
         job.skip("sft_600", "needs the rows and two GPUs")
         job.skip("sft_2048", "needs the rows and two GPUs")
     else:
-        short = train(space, "sft_600", tmp / "rows_600.jsonl.gz", steps, ROW_TOKENS, model, 2700)
+        short = train(space, "sft_600", tmp / "rows_600.jsonl.gz", steps, ROW_TOKENS, model, 2700,
+                      reserve=train_reserve)
         if short:
             sys.path.insert(0, str(space.source))
             from kaggle_jobs.pack import main_run_rows
 
             job.results["main_run_rows"] = main_run_rows(short[1]["tokens_per_s"])
             job.save()
+        # No point in trying a batch size that has just run out of memory on shorter rows.
+        batch_size = 4 if "sft_600_batch4" in job.results["stages"] else 8
         long = train(
-            space, "sft_2048", tmp / "rows_2048.jsonl.gz", long_steps, LONG_ROW_TOKENS, model, 900
+            space, "sft_2048", tmp / "rows_2048.jsonl.gz", long_steps, LONG_ROW_TOKENS, model, 900,
+            batch_size=batch_size, reserve=train_reserve,
         )
         if short or long:
             adapter = (short or long)[0]
@@ -358,7 +440,7 @@ def run_job(space: Workspace) -> None:
             space.python, "-m", "train.merge", "--adapter", adapter, "--model", model["name"],
             "--revision", model["revision"], "--out", merged,
         ]
-        if space.run("merge", command, 900):
+        if space.run("merge", command, 900, reserve=vllm_reserve):
             weights = str(merged)
     else:
         job.skip("merge", "no checkpoint was trained")
@@ -366,15 +448,16 @@ def run_job(space: Workspace) -> None:
     one_card = {"CUDA_VISIBLE_DEVICES": "0"}
     used = {"weights_used": "merged" if weights != download["path"] else "base"}
     space.own_stage("vllm_speed", "vllm_speed", {"weights": weights, "prompts": PROMPTS}, 1500,
-                    **one_card)
-    job.results["stages"]["vllm_speed"].update(used)
+                    gpu=True, **one_card)
+    job.results["stages"]["vllm_speed"].update(used, python=space.python_version)
     if adapter:
         params = {"model": download["path"], "adapter": str(adapter)}
-        space.own_stage("vllm_lora", "vllm_lora", params, 900, **one_card)
+        space.own_stage("vllm_lora", "vllm_lora", params, 900, gpu=True, **one_card)
     else:
         job.skip("vllm_lora", "no checkpoint was trained")
+    job.results["stages"]["vllm_lora"]["python"] = space.python_version
     params = {"weights": weights, "prompts": FALLBACK_PROMPTS}
-    space.own_stage("transformers", "transformers", params, 900, **one_card)
+    space.own_stage("transformers", "transformers", params, 900, gpu=True, **one_card)
     job.results["stages"]["transformers"].update(used)
     job.save()
 
@@ -400,18 +483,15 @@ def check_env(params: dict, out: Path) -> None:
 def facts(params: dict, out: Path) -> None:
     import torch
 
-    try:
-        nvidia_smi = subprocess.run(["nvidia-smi"], capture_output=True, text=True).stdout
-    except OSError:
-        nvidia_smi = None
+    found = {
+        "nvidia_smi": nvidia_smi(), "torch": torch.__version__, "torch_cuda": torch.version.cuda,
+    }
+    # Saved first: with too old a driver the cards are counted but cannot be opened.
+    write_json(out, found)
+    found["cuda_available"] = torch.cuda.is_available()
     gpus = [torch.cuda.get_device_properties(i) for i in range(torch.cuda.device_count())]
-    write_json(out, {
-        "gpus": [{"name": g.name, "memory_mib": g.total_memory // 2**20} for g in gpus],
-        "torch": torch.__version__,
-        "torch_cuda": torch.version.cuda,
-        "cuda_available": torch.cuda.is_available(),
-        "nvidia_smi": nvidia_smi,
-    })
+    found["gpus"] = [{"name": g.name, "memory_mib": g.total_memory // 2**20} for g in gpus]
+    write_json(out, found)
 
 
 def download(params: dict, out: Path) -> None:
@@ -598,7 +678,12 @@ def main(argv: list[str] | None = None) -> None:
     tmp = args.tmp.resolve()
     tmp.mkdir(parents=True, exist_ok=True)
     try:
-        source = Path(__file__).resolve().parents[2] if args.dry_run else find_source(tmp)
+        if args.dry_run:
+            source = Path(__file__).resolve().parents[2]
+        else:
+            source, digest = find_source(tmp)
+            job.results.update(digest)
+            job.save()
         run_job(Workspace(job, source, tmp, args.dry_run))
     except Exception as error:
         job.results["error"] = repr(error)
