@@ -1,0 +1,231 @@
+"""Inference entry point, run offline by the organisers.
+
+    python solve.py --input X --output-dir out/ --weights-dir weights/
+"""
+
+import time
+
+T0 = time.monotonic()  # the time limit includes the imports below
+
+import argparse
+import csv
+import hashlib
+import io
+import json
+import math
+import os
+import struct
+import traceback
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from evalkit.answers import extract_answer
+from prompting import CHAT_KWARGS, build_messages
+from voting import pick, settled
+
+# Input field names; Task 9 changes them if the real kit differs.
+ID_FIELD = "id"
+PROMPT_FIELD = "prompt"
+
+DEADLINE_SECONDS = 95 * 60  # no new work after this
+MAX_PROMPT_TOKENS = 2048
+MAX_NEW_TOKENS = 1024
+TEMPERATURE = 0.6
+TOP_P = 0.95
+
+
+@dataclass
+class Sample:
+    text: str
+    n_tokens: int
+
+
+def read_puzzles(path: Path) -> list[dict]:
+    puzzles = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                row = json.loads(line)
+                puzzles.append({"id": row[ID_FIELD], "prompt": row[PROMPT_FIELD]})
+    return puzzles
+
+
+def run(puzzles: list[dict], generate, out_dir: Path, info: dict, started: float,
+        clock=time.monotonic, chunk=500, targets: tuple[int, ...] = (1, 4, 8)) -> None:
+    """Sample in rounds up to each cumulative target, saving after every round.
+
+    Targets above 4 apply only to puzzles whose vote is not yet settled.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    samples: list[list[Sample]] = [[] for _ in puzzles]
+    done = 0
+    for round_, target in enumerate(targets):
+        pending = [
+            k for k in range(len(puzzles))
+            if target <= 4 or not settled([s.text for s in samples[k]])
+        ]
+        # Each chunk finishes the round before the next starts, so that running
+        # out of time leaves some puzzles with a full vote.
+        for start in range(0, len(pending), chunk):
+            batch = pending[start:start + chunk]
+            for index in range(done, target):
+                if clock() - started >= DEADLINE_SECONDS:
+                    _write_outputs(out_dir, puzzles, samples, info)
+                    return
+                new = generate([puzzles[k]["prompt"] for k in batch], 1000 * round_ + index)
+                for k, sample in zip(batch, new, strict=True):
+                    samples[k].append(sample)
+        _write_outputs(out_dir, puzzles, samples, info)
+        done = target
+
+
+def _write_outputs(out_dir: Path, puzzles: list[dict], samples: list[list[Sample]],
+                   info: dict) -> None:
+    table = io.StringIO()
+    writer = csv.writer(table, lineterminator="\n")
+    writer.writerow(["id", "answer"])
+    lines = []
+    for puzzle, group in zip(puzzles, samples):
+        texts = [s.text for s in group]
+        answer = extract_answer(texts[pick(texts)]) if texts else None
+        writer.writerow([puzzle["id"], answer or ""])
+        lines += [json.dumps({"id": puzzle["id"], **asdict(s)}) + "\n" for s in group]
+    _replace(out_dir / "predictions.csv", table.getvalue())
+    _replace(out_dir / "generations.jsonl", "".join(lines))
+    _replace(out_dir / "run_info.json", json.dumps(info, indent=2) + "\n")
+
+
+def _replace(path: Path, content: str) -> None:
+    """Write through a temporary file, so the file on disk is never half-written."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(content, encoding="utf-8", newline="")
+    os.replace(temporary, path)
+
+
+def weight_info(weights_dir: Path) -> dict:
+    """The parameter count (tied embeddings once) and a SHA-256 per weight file."""
+    files = sorted(weights_dir.glob("*.safetensors"))
+    if not files:
+        raise FileNotFoundError(f"no .safetensors files in {weights_dir}")
+    shapes, hashes = {}, {}
+    for path in files:
+        with open(path, "rb") as f:
+            # A safetensors file starts with the header length and a JSON header.
+            (length,) = struct.unpack("<Q", f.read(8))
+            header = json.loads(f.read(length))
+            f.seek(0)
+            hashes[path.name] = hashlib.file_digest(f, "sha256").hexdigest()
+        header.pop("__metadata__", None)
+        shapes.update({name: tensor["shape"] for name, tensor in header.items()})
+    config = json.loads((weights_dir / "config.json").read_text(encoding="utf-8"))
+    if config.get("tie_word_embeddings") and "model.embed_tokens.weight" in shapes:
+        shapes.pop("lm_head.weight", None)
+    return {"parameter_count": sum(map(math.prod, shapes.values())), "sha256": hashes}
+
+
+def _guarded(tokenizer, complete):
+    """A `generate` that formats prompts and never sends one that is too long.
+
+    `complete(token_id_lists, seed)` returns one Sample per list.
+    """
+    def generate(prompts: list[str], seed: int) -> list[Sample]:
+        encoded = [
+            tokenizer.apply_chat_template(
+                build_messages(p), add_generation_prompt=True, return_dict=False, **CHAT_KWARGS
+            )
+            for p in prompts
+        ]
+        fits = [i for i, ids in enumerate(encoded) if len(ids) <= MAX_PROMPT_TOKENS]
+        samples = [Sample("", 0) for _ in prompts]
+        if fits:
+            new = complete([encoded[i] for i in fits], seed)
+            for i, sample in zip(fits, new, strict=True):
+                samples[i] = sample
+        return samples
+
+    return generate
+
+
+def load_vllm(weights_dir: Path):
+    """The normal backend. Untested: vLLM does not run on the development Mac."""
+    from vllm import LLM, SamplingParams
+
+    llm = LLM(
+        model=str(weights_dir),
+        dtype="float16",
+        gpu_memory_utilization=0.88,
+        max_model_len=3072,
+        max_num_seqs=128,
+        enable_prefix_caching=True,
+    )
+
+    def complete(token_ids, seed):
+        params = SamplingParams(
+            temperature=TEMPERATURE, top_p=TOP_P, max_tokens=MAX_NEW_TOKENS, seed=seed
+        )
+        outputs = llm.generate(
+            [{"prompt_token_ids": ids} for ids in token_ids], params, use_tqdm=False
+        )
+        return [Sample(o.outputs[0].text, len(o.outputs[0].token_ids)) for o in outputs]
+
+    return _guarded(llm.get_tokenizer(), complete)
+
+
+def load_transformers(weights_dir: Path):
+    """The fallback backend, used if vLLM does not start."""
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(
+        weights_dir, local_files_only=True, padding_side="left"
+    )
+    cuda = torch.cuda.is_available()
+    model = AutoModelForCausalLM.from_pretrained(
+        weights_dir, local_files_only=True, dtype=torch.float16 if cuda else torch.float32
+    ).to("cuda" if cuda else "cpu").eval()
+    eos = model.generation_config.eos_token_id
+    eos = set(eos if isinstance(eos, list) else [eos])
+
+    def complete(token_ids, seed):
+        torch.manual_seed(seed)
+        batch = tokenizer.pad({"input_ids": token_ids}, return_tensors="pt").to(model.device)
+        output = model.generate(
+            **batch, do_sample=True, temperature=TEMPERATURE, top_p=TOP_P,
+            max_new_tokens=MAX_NEW_TOKENS, pad_token_id=tokenizer.pad_token_id,
+        )
+        samples = []
+        for row in output[:, batch["input_ids"].shape[1]:].tolist():
+            # A row that finishes early is padded up to the longest in the batch.
+            end = next((i + 1 for i, token in enumerate(row) if token in eos), len(row))
+            text = tokenizer.decode(row[:end], skip_special_tokens=True)
+            samples.append(Sample(text, end))
+        return samples
+
+    return _guarded(tokenizer, complete)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--weights-dir", type=Path, required=True)
+    args = parser.parse_args(argv)
+
+    # Set before any model library is imported: the run is offline.
+    os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", VLLM_NO_USAGE_STATS="1")
+
+    puzzles = read_puzzles(args.input)
+    info = weight_info(args.weights_dir)
+    options = {}
+    try:
+        generate = load_vllm(args.weights_dir)
+    except Exception:
+        traceback.print_exc()
+        print("vLLM did not start; falling back to transformers, one sample per puzzle")
+        generate = load_transformers(args.weights_dir)
+        options = {"targets": (1,), "chunk": 64}
+    run(puzzles, generate, args.output_dir, info, started=T0, **options)
+
+
+if __name__ == "__main__":
+    main()
