@@ -25,8 +25,14 @@ from prompting import CHAT_KWARGS, build_messages
 from voting import pick, settled
 
 # Input field names; Task 9 changes them if the real kit differs.
-ID_FIELD = "id"
-PROMPT_FIELD = "prompt"
+# No starter kit was released, so the input's field names are not known. These
+# are tried in order; the first that a row carries is used for every row, and
+# the choice is printed so the run log says which it was. Guessing beats
+# failing: a loud failure on the organisers' machine scores nothing.
+ID_FIELDS = ("id", "puzzle_id", "problem_id", "question_id", "example_id", "qid",
+             "uid", "index", "idx")
+PROMPT_FIELDS = ("prompt", "puzzle", "question", "problem", "text", "input",
+                 "body", "statement", "puzzle_text", "question_text")
 
 DEADLINE_SECONDS = 95 * 60  # no new work after this
 MAX_PROMPT_TOKENS = 2048
@@ -50,14 +56,68 @@ class Sample:
     n_tokens: int
 
 
+MAX_ID_CHARS = 64
+
+
+def pick_fields(rows: list[dict]) -> tuple[str | None, str]:
+    """Which key holds the id and which holds the puzzle, for rows like these.
+
+    The puzzle text must be found: failing a known name, the longest string in
+    the row is taken, since a puzzle is longer than any label beside it. For the
+    id, an unknown name is accepted only on evidence -- its values must be short
+    and unique across every row, as an identifier's are and a category label's
+    are not. With no such field the row's position is used.
+    """
+    first = rows[0]
+    prompt_field = next((name for name in PROMPT_FIELDS if name in first), None)
+    if prompt_field is None:
+        texts = [name for name, value in first.items() if isinstance(value, str)]
+        if not texts:
+            raise KeyError(
+                f"no puzzle text in a row with keys {sorted(first)}; "
+                f"expected one of {PROMPT_FIELDS}"
+            )
+        prompt_field = max(texts, key=lambda name: len(first[name]))
+    id_field = next((name for name in ID_FIELDS if name in first), None)
+    if id_field is None:
+        id_field = next(
+            (name for name in first if name != prompt_field and _identifies(rows, name)),
+            None,
+        )
+    return id_field, prompt_field
+
+
+def _identifies(rows: list[dict], name: str) -> bool:
+    """Could this field be the id? Short values, present everywhere, all different."""
+    seen = []
+    for row in rows:
+        value = row.get(name)
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            return False
+        if isinstance(value, str) and len(value) > MAX_ID_CHARS:
+            return False
+        seen.append(value)
+    return len(set(seen)) == len(seen)
+
+
 def read_puzzles(path: Path) -> list[dict]:
-    puzzles = []
+    """The puzzles, as `{"id", "prompt"}`, whatever the input calls those fields."""
+    rows = []
     with open(path, encoding="utf-8") as f:
         for line in f:
             if line.strip():
-                row = json.loads(line)
-                puzzles.append({"id": row[ID_FIELD], "prompt": row[PROMPT_FIELD]})
-    return puzzles
+                rows.append(json.loads(line))
+    if not rows:
+        return []
+    id_field, prompt_field = pick_fields(rows)
+    print(f"input fields: id={id_field!r}, prompt={prompt_field!r}", file=sys.stderr)
+    return [
+        {
+            "id": row[id_field] if id_field is not None else number,
+            "prompt": row[prompt_field],
+        }
+        for number, row in enumerate(rows)
+    ]
 
 
 def run(puzzles: list[dict], generate, out_dir: Path, info: dict, started: float,

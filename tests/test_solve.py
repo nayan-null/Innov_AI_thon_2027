@@ -158,12 +158,45 @@ def test_read_puzzles_skips_blank_lines(tmp_path):
     assert read_puzzles(path) == [puzzle("क", "Q?"), puzzle(2, "R?")]
 
 
-@pytest.mark.parametrize("row,field", [('{"prompt": "Q?"}', "id"), ('{"id": 1}', "prompt")])
-def test_read_puzzles_names_the_missing_field(tmp_path, row, field):
+def _read(tmp_path, text):
     path = tmp_path / "in.jsonl"
-    path.write_text(row, encoding="utf-8")
-    with pytest.raises(KeyError, match=field):
-        read_puzzles(path)
+    path.write_text(text, encoding="utf-8")
+    return read_puzzles(path)
+
+
+# No starter kit was released, so these are the shapes the input might take.
+@pytest.mark.parametrize(
+    "row,expected",
+    [
+        ('{"puzzle_id": 7, "question": "Q?"}', puzzle(7, "Q?")),
+        ('{"qid": "a", "problem": "Q?"}', puzzle("a", "Q?")),
+        ('{"index": 3, "text": "Q?"}', puzzle(3, "Q?")),
+        # No id at all: the row's position stands in for one.
+        ('{"prompt": "Q?"}', puzzle(0, "Q?")),
+        # Names we never thought of: the longest string is the puzzle, and a
+        # short unique field beside it is taken as the id.
+        ('{"ref": "x1", "riddle": "a longer question here"}',
+         puzzle("x1", "a longer question here")),
+    ],
+)
+def test_read_puzzles_finds_the_fields_whatever_they_are_called(tmp_path, row, expected):
+    assert _read(tmp_path, row) == [expected]
+
+
+def test_read_puzzles_ignores_a_repeated_label_when_looking_for_an_id(tmp_path):
+    """A category is not an id, however much it looks like one."""
+    rows = '{"family": "seating", "riddle": "who sits where?"}\n' \
+           '{"family": "seating", "riddle": "and who sits here?"}\n'
+    assert _read(tmp_path, rows) == [puzzle(0, "who sits where?"), puzzle(1, "and who sits here?")]
+
+
+def test_read_puzzles_refuses_a_row_with_no_text_at_all(tmp_path):
+    with pytest.raises(KeyError, match="no puzzle text"):
+        _read(tmp_path, '{"id": 1, "level": 2}')
+
+
+def test_read_puzzles_of_an_empty_file(tmp_path):
+    assert _read(tmp_path, "\n  \n") == []
 
 
 @pytest.mark.parametrize("tied,count", [(True, 16), (False, 28)])
