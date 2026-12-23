@@ -24,7 +24,7 @@ def test_extract(text, want):
     ("**42** km", "42"), ("INR 500", "500"), ("$1,200.50", "1200.5"),
     ("₹500", "500"), ("-$5", "-5"), ("5 m/s", "5"), ("42 km.", "42"),
     ("1,00,000", "100000"), ("−5", "-5"), ("N", "North"), ("50", "50.0"),
-    ("-0.001", "0"), ("An  apple", "apple"),
+    ("-0.001", "0"), ("An  apple", "apple"), ("5 s", "5"),
 ])
 def test_equivalent(a, b):
     assert normalise(a) == normalise(b)
@@ -34,9 +34,18 @@ def test_equivalent(a, b):
     ("Leela or Ravi", "Leela"), ("42", "43"), ("12:30", "12:03"), ("-5", "5"), ("NE", "NW"),
     ("3 boys, 2 girls", "3"), ("15 August", "15 March"), ("3 am", "3 pm"),
     ("15 Aug", "15"), ("2 May", "2"), ("500", "5"), ("1,2,3", "123"), ("A", "B"),
+    ("5 NE", "5 NW"), ("5 north", "5 south"), ("5 NE", "5"),
 ])
 def test_different(a, b):
     assert normalise(a) != normalise(b)
+
+
+@pytest.mark.parametrize("word", [
+    "north", "south", "east", "west", "ne", "nw", "se", "sw",
+    "northeast", "northwest", "southeast", "southwest",
+])
+def test_direction_is_not_a_unit(word):
+    assert normalise(f"5 {word}") != normalise("5")
 
 
 def test_very_long_number_does_not_crash():

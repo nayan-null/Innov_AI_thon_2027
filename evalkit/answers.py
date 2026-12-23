@@ -8,7 +8,8 @@ _EDGES = " \"'“”‘’*_`~"
 _NUMBER = r"-?(?:\d+(?:\.\d+)?|\.\d+)"
 _NOT_UNITS = frozenset(
     "am pm january february march april may june july august september october "
-    "november december jan feb mar apr jun jul aug sep sept oct nov dec".split()
+    "november december jan feb mar apr jun jul aug sep sept oct nov dec "
+    "north south east west ne nw se sw northeast northwest southeast southwest".split()
 )
 _DAYS = {
     "mon": "monday", "tue": "tuesday", "tues": "tuesday", "wed": "wednesday",
