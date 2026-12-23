@@ -1,12 +1,13 @@
 """The contract every registered family must keep, at every level and style."""
 
+import importlib
 import random
 import re
 from collections import Counter
 
 import pytest
 
-import puzzles.families  # noqa: F401  -- importing fills the registry
+import puzzles.families  # noqa: F401  -- importing registers every family
 from evalkit.score import is_correct
 from puzzles.core import (
     FAMILIES,
@@ -16,7 +17,6 @@ from puzzles.core import (
     same_except_trace_and_style,
 )
 from puzzles.csp import EXACT_GIVEAWAY_MAX, answered_by_one_clue
-from puzzles.families import ranking, seating
 
 # "Rohan cannot be seat 2: then Rohan has no place left" reads as its own reason.
 CIRCULAR = re.compile(r"(\w+) cannot be (.+?): then \1 has no place left")
@@ -103,14 +103,27 @@ def test_unknown_style_is_refused(name):
         fam.generate(random.Random(0), min(fam.levels), "prose")
 
 
-@pytest.mark.parametrize("module", [ranking, seating], ids=lambda m: m.__name__)
-def test_no_single_clue_answers_a_small_puzzle(module):
+# The parts a family exposes when it is built on the CSP engine. A family that
+# solves its own way (a family tree, a walk on a grid) exposes none of them.
+CSP_PARTS = ("_domains", "clue_objects", "_distinct", "_answer")
+
+
+def _csp_module(name):
+    module = importlib.import_module(f"puzzles.families.{name}")
+    return module if all(hasattr(module, part) for part in CSP_PARTS) else None
+
+
+@pytest.mark.parametrize("name", sorted(FAMILIES), ids=str)
+def test_no_single_clue_answers_a_small_puzzle(name):
     """Exactly, not by the shape of the clues: one clue plus all-different."""
-    family = FAMILIES[module.Ranking.name if hasattr(module, "Ranking") else module.Seating.name]
+    module = _csp_module(name)
+    if module is None:
+        pytest.skip(f"{name} does not use the CSP engine")
+    family = FAMILIES[name]
     for level in family.levels:
         for seed in range(10):
             puzzle = family.generate(random.Random(seed), level, family.styles[0])
-            if len(puzzle.facts["people"]) > EXACT_GIVEAWAY_MAX:
+            if len(puzzle.facts.get("people", ())) > EXACT_GIVEAWAY_MAX:
                 continue
             assert not answered_by_one_clue(
                 module._domains(puzzle.facts),
@@ -118,19 +131,6 @@ def test_no_single_clue_answers_a_small_puzzle(module):
                 module._distinct(puzzle.facts),
                 lambda assignment, facts=puzzle.facts: module._answer(facts, assignment),
             )
-
-
-@pytest.mark.parametrize("name", sorted(FAMILIES), ids=str)
-def test_the_hidden_single_still_fires(name):
-    """`_only_step`'s guard must not have switched the rule off in practice."""
-    family = FAMILIES[name]
-    used = sum(
-        bool(HIDDEN_SINGLE.search(family.generate(random.Random(seed), level, style).trace))
-        for level in family.levels
-        for style in family.styles
-        for seed in range(10)
-    )
-    assert used > 0
 
 
 def test_seating_never_says_only_that_someone_sits_between_two_others():

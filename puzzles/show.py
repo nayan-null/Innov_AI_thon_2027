@@ -10,7 +10,7 @@ import argparse
 import random
 
 from puzzles.core import FAMILIES, n_tokens
-from puzzles.families import ranking, seating  # noqa: F401  -- fills the registry
+import puzzles.families  # noqa: F401  -- importing registers every family
 
 
 def main(argv: list[str] | None = None) -> None:
