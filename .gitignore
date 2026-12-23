@@ -1,0 +1,11 @@
+.venv/
+.idea/
+.claude/
+.mcp.json
+.superpowers/
+weights/
+research_notes/
+__pycache__/
+*.safetensors
+out/
+.DS_Store
