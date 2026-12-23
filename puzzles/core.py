@@ -86,11 +86,13 @@ class Generator:
                 continue
             if any(n_tokens(trace) > MAX_TRACE_TOKENS for trace in traces.values()):
                 continue
+            (answer,) = answers
+            self._agrees(traces, answer, level)
             return Puzzle(
                 family=self.name,
                 level=level,
                 prompt=self._prompt(facts),
-                answer=answers.pop(),
+                answer=answer,
                 trace=traces[style],
                 style=style,
                 facts=facts,
@@ -98,6 +100,24 @@ class Generator:
         raise RuntimeError(
             f"{self.name}: no level-{level} puzzle in {self.attempts} attempts"
         )
+
+    def _agrees(self, traces: dict, answer: str, level: int) -> None:
+        """Check each trace ends in the answer the independent solver found.
+
+        The answer comes from `solve` and the trace's last line comes from the
+        tracer; nothing else compares the two. A family whose write-up disagreed
+        with its own solver would otherwise ship tens of thousands of rows whose
+        reasoning ends somewhere other than the label, which is the one defect
+        that would teach the model to contradict itself.
+        """
+        from evalkit.score import is_correct
+
+        for style, trace in traces.items():
+            if trace.count("ANSWER:") != 1 or not is_correct(trace, answer):
+                raise ValueError(
+                    f"{self.name}: the {style} trace at level {level} does not end in "
+                    f"the answer {answer!r} that solve() found"
+                )
 
     def _draw(self, rng: random.Random, level: int) -> dict | None:
         """Facts for one candidate puzzle, or None if the draw was degenerate."""

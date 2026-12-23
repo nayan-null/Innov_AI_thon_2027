@@ -89,6 +89,26 @@ def test_a_trace_never_opens_with_a_split():
         deduce(domains, [], [("A", "B")], "cases")
 
 
+def test_a_value_only_one_may_hold_is_theirs_only_when_all_are_used():
+    """The hidden single is unsound where values outnumber the variables."""
+    domains = {"A": [1, 2, 3], "B": [4, 5], "C": [4, 5]}
+    clues = [Clue("clue 1 (B is before C)", ("B", "C"), lambda b, c: b < c)]
+    distinct = [("A", "B", "C")]
+    assert len(all_solutions(domains, clues, distinct)) == 3
+    # A can be any of the three, so the tracer must not settle it.
+    with pytest.raises(ValueError, match="not unique"):
+        deduce(domains, clues, distinct, "elimination")
+
+
+def test_a_bijection_still_reaches_the_one_solution():
+    """The guard above must not stop the tracer where values and variables match."""
+    domains = {"A": [1, 2, 3], "B": [1, 2], "C": [1, 2]}
+    clues = [Clue("clue 1 (B is before C)", ("B", "C"), lambda b, c: b < c)]
+    distinct = [("A", "B", "C")]
+    assert deduce(domains, clues, distinct, "elimination")[1] == {"A": 3, "B": 1, "C": 2}
+    assert all_solutions(domains, clues, distinct) == [{"A": 3, "B": 1, "C": 2}]
+
+
 def test_unknown_style_is_refused():
     with pytest.raises(ValueError):
         deduce(_ranks("AB", 2), [], [("A", "B")], "prose")

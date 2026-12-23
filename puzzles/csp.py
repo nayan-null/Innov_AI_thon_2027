@@ -12,7 +12,9 @@ from typing import Any
 
 from puzzles.core import NeedsSplit, and_list, or_list
 
-__all__ = ["Clue", "NeedsSplit", "all_solutions", "deduce", "explain"]
+__all__ = [
+    "Clue", "NeedsSplit", "all_solutions", "answered_by_one_clue", "deduce", "explain",
+]
 
 STYLES = ("elimination", "cases")
 MAX_CLUE_VARS = 3
@@ -96,6 +98,25 @@ def all_solutions(
 
     walk(0)
     return found
+
+
+# Above this many variables an exact check of every single clue costs more than
+# the puzzles it saves; the structural checks in the families cover the rest.
+EXACT_GIVEAWAY_MAX = 6
+
+
+def answered_by_one_clue(domains, clues, distinct, answer_of) -> bool:
+    """True if any clue, with the all-different rule alone, already fixes the answer.
+
+    `answer_of` reads the answer out of one assignment. Cheap only for small
+    domains: a single clue prunes almost nothing, so this is close to a full
+    enumeration.
+    """
+    for clue in clues:
+        found = all_solutions(domains, [clue], distinct)
+        if len({answer_of(assignment) for assignment in found}) == 1:
+            return True
+    return False
 
 
 def explain(
@@ -313,7 +334,11 @@ def _taken_step(work, peers, style, label) -> _Step | None:
         was = work[other]
         work[other] = [v for v in was if v not in gone]
         affected.append((other, work[other], [v for v in was if v in gone]))
-    emptied = next((other for other, keep, _ in affected if not keep), None)
+    # Prefer to blame a variable the case did not fix: "Rohan cannot be seat 2,
+    # then Rohan has no place left" reads as though it contradicts itself.
+    fixed = {name for name, _ in placed}
+    gone = [other for other, keep, _ in affected if not keep]
+    emptied = next((other for other in gone if other not in fixed), None) or next(iter(gone), None)
     return _Step(
         sentence=_taken_sentence(placed, affected, style, label),
         var=emptied or placed[0][0],
@@ -323,10 +348,19 @@ def _taken_step(work, peers, style, label) -> _Step | None:
 
 
 def _only_step(work, groups, style, label) -> _Step | None:
-    """A value that only one member of a group can still hold belongs to them."""
+    """A value that only one member of a group can still hold belongs to them.
+
+    This holds only where the group's members must use up every value between
+    them, as n people do over n seats. Given more values than members -- people
+    over days, say -- a value only one member can hold may simply go unused, and
+    "only Asha can take Tuesday" would not make it Asha's.
+    """
     for group in groups:
         members = [name for name in group if name in work]
-        for value in dict.fromkeys(v for name in members for v in work[name]):
+        choices = dict.fromkeys(v for name in members for v in work[name])
+        if len(choices) != len(members):
+            continue
+        for value in choices:
             owners = [name for name in members if value in work[name]]
             if len(owners) == 1 and len(work[owners[0]]) > 1:
                 work[owners[0]] = [value]
@@ -345,27 +379,32 @@ def _split(work, clues, groups, peers, index, style, label, cited) -> list[str]:
         (n for n in work if len(work[n]) > 1),
         key=lambda n: (len(work[n]), index[n]),
     )
-    sentences: list[str] = []
-    survivors = []
-    for case, value in enumerate(work[name], start=1):
+    outcomes = []
+    for value in work[name]:
         branch = {n: ([value] if n == name else list(values)) for n, values in work.items()}
         broken = _run(branch, clues, groups, peers, style, label, set(cited))
-        if broken is not None:
-            again = broken.clue is not None and broken.clue.text in cited
-            if broken.clue is not None:
-                cited.add(broken.clue.text)
-            sentences.append(_failed_sentence(name, value, case, broken, style, label, again))
-        elif all(len(values) == 1 for values in branch.values()):
-            survivors.append((case, value, branch))
-        else:
+        if broken is None and any(len(values) != 1 for values in branch.values()):
             raise NeedsSplit(f"the case {name} = {label(value)} needs a split of its own")
+        outcomes.append((value, broken))
+    survivors = [value for value, broken in outcomes if broken is None]
     if len(survivors) != 1:
         raise ValueError(f"{len(survivors)} cases survive for {name}; the puzzle is not unique")
-    case, value, _ = survivors[0]
+    # Numbered as they are told, so the reader never meets a case 1 that was
+    # never stated.
+    sentences = []
+    case = 0
+    for value, broken in outcomes:
+        if broken is None:
+            continue
+        case += 1
+        again = broken.clue is not None and broken.clue.text in cited
+        if broken.clue is not None:
+            cited.add(broken.clue.text)
+        sentences.append(_failed_sentence(name, value, case, broken, style, label, again))
     # Only the value is adopted, not the branch's domains: the rest of the
     # deduction is narrated by the caller's loop, where the reader can see it.
-    work[name] = [value]
-    sentences.append(_kept_sentence(name, value, case, style, label))
+    work[name] = [survivors[0]]
+    sentences.append(_kept_sentence(name, survivors[0], case + 1, style, label))
     return sentences
 
 
@@ -438,6 +477,9 @@ def _failed_sentence(name, value, case, broken, style, label, again=False) -> st
     if broken.clue is not None:
         reason = f"that would break {broken.clue.named(again)}"
         short = f"{broken.clue.named(again)} then fails"
+    elif broken.var == name:
+        reason = "two of them would then need the same place"
+        short = "two of them then need the same place"
     else:
         reason = f"then {broken.var} has no place left"
         short = f"{broken.var} is then left with no place"

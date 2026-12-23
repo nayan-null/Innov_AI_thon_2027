@@ -3,7 +3,13 @@
 import random
 
 from puzzles.core import NAMES, Generator, interleaved, ordinal, register
-from puzzles.csp import Clue, all_solutions, deduce
+from puzzles.csp import (
+    EXACT_GIVEAWAY_MAX,
+    Clue,
+    all_solutions,
+    answered_by_one_clue,
+    deduce,
+)
 
 # Each scenario words the same order in a different way.
 SCENARIOS = (
@@ -134,7 +140,9 @@ def _answer(facts, order: dict) -> str:
         wanted = len(facts["people"]) + 1 - question["k"]
     else:
         wanted = order[question["who"]] - 1
-    return next(person for person, rank in order.items() if rank == wanted)
+    # "nobody" where the question has no answer in this order: `solve` is called
+    # on facts of its own, where the asked person may come first of all.
+    return next((person for person, rank in order.items() if rank == wanted), "nobody")
 
 
 def _gives_away(facts) -> bool:
@@ -237,9 +245,20 @@ class Ranking(Generator):
         if clues is None:
             return None
         facts["clues"] = clues
-        if _gives_away(facts):
+        if _gives_away(facts) or self._trivial(facts):
             return None
         return facts
+
+    def _trivial(self, facts) -> bool:
+        """At small sizes, check exactly that no one clue already answers it."""
+        if len(facts["people"]) > EXACT_GIVEAWAY_MAX:
+            return False
+        return answered_by_one_clue(
+            _domains(facts),
+            clue_objects(facts),
+            _distinct(facts),
+            lambda order: _answer(facts, order),
+        )
 
     def _draw_question(self, rng, people, order, size) -> dict:
         kinds = ["who_at", "who_from_bottom", "position_of", "just_above"]

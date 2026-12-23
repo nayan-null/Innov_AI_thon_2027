@@ -10,7 +10,13 @@ next one clockwise, so their right is the next one anticlockwise.
 import random
 
 from puzzles.core import NAMES, Generator, interleaved, ordinal, register
-from puzzles.csp import Clue, all_solutions, deduce
+from puzzles.csp import (
+    EXACT_GIVEAWAY_MAX,
+    Clue,
+    all_solutions,
+    answered_by_one_clue,
+    deduce,
+)
 
 PHRASINGS = 3
 NAME_ONLY = "Answer with the name only."
@@ -77,8 +83,11 @@ def _apart_from(clue, facts, size):
 
 def _amid(clue, facts, size):
     c, a, b = clue["c"], clue["a"], clue["b"]
+    # Never a bare "sits between": this clue means the two seats either side,
+    # while `ranking` uses those same words for anywhere in between. One word
+    # cannot carry both senses in one training set.
     return (
-        f"{c} sits between {a} and {b}",
+        f"{a} and {b} sit on either side of {c}",
         f"{c} has {a} on one side and {b} on the other",
         f"{a} and {b} are the two neighbours of {c}",
     )
@@ -379,19 +388,28 @@ class Seating(Generator):
             # solver and the trace both use. A rotation keeps every clue true.
             shift = order[people[0]] - 1
             order = {who: (seat - 1 - shift) % size + 1 for who, seat in order.items()}
-        facts = {
-            "layout": layout,
-            "people": people,
-            "clues": [],
-            "question": self._draw_question(rng, people, order, size, layout),
-        }
+        question = self._draw_question(rng, people, order, size, layout)
+        if question is None:
+            return None
+        facts = {"layout": layout, "people": people, "clues": [], "question": question}
         clues = self._clue_set(rng, facts, order, size, layout)
         if clues is None:
             return None
         facts["clues"] = clues
-        if _gives_away(facts):
+        if _gives_away(facts) or self._trivial(facts):
             return None
         return facts
+
+    def _trivial(self, facts) -> bool:
+        """At small sizes, check exactly that no one clue already answers it."""
+        if len(facts["people"]) > EXACT_GIVEAWAY_MAX:
+            return False
+        return answered_by_one_clue(
+            _domains(facts),
+            clue_objects(facts),
+            _distinct(facts),
+            lambda seats: _answer(facts, seats),
+        )
 
     def _draw_question(self, rng, people, order, size, layout) -> dict:
         if layout == "circle":
@@ -419,7 +437,7 @@ class Seating(Generator):
             )
         ]
         if not asked:
-            return {"type": "seat_of", "who": people[0]}
+            return None  # a degenerate draw; `_draw` takes another
         return {"type": "neighbour", "who": rng.choice(asked), "side": side, "k": distance}
 
     def _clue_set(self, rng, facts, order, size, layout) -> list | None:
