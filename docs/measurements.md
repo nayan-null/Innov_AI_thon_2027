@@ -2,6 +2,12 @@
 
 Filled from `results.json` of `kaggle_jobs/speed/speed.py` (two T4s). Nothing here has been run yet.
 
+Attempt 1 (2026-12-24, kernel version 1) produced no numbers: the session came up
+with no GPU and no network, though the kernel asked for both, and stopped 208 s
+in when `pip install uv` could not reach pypi.org. The weekly quota still shows
+0 s of GPU used. Kaggle gates both accelerators and internet behind phone
+verification of the account, so that is the thing to fix before re-running.
+
 ## Run
 
 - Date and kernel version: not measured yet
