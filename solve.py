@@ -15,6 +15,7 @@ import json
 import math
 import os
 import struct
+import sys
 import traceback
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -32,6 +33,7 @@ MAX_PROMPT_TOKENS = 2048
 MAX_NEW_TOKENS = 1024
 TEMPERATURE = 0.6
 TOP_P = 0.95
+FALLBACK_CHUNK = 32  # prompts per batch in the transformers backend
 
 
 @dataclass
@@ -52,11 +54,10 @@ def read_puzzles(path: Path) -> list[dict]:
 
 def run(puzzles: list[dict], generate, out_dir: Path, info: dict, started: float,
         clock=time.monotonic, chunk=500, targets: tuple[int, ...] = (1, 4, 8)) -> None:
-    """Sample in rounds up to each cumulative target, saving after every round.
+    """Sample in rounds up to each cumulative target, saving after every chunk.
 
     Targets above 4 apply only to puzzles whose vote is not yet settled.
     """
-    out_dir.mkdir(parents=True, exist_ok=True)
     samples: list[list[Sample]] = [[] for _ in puzzles]
     done = 0
     for round_, target in enumerate(targets):
@@ -70,17 +71,17 @@ def run(puzzles: list[dict], generate, out_dir: Path, info: dict, started: float
             batch = pending[start:start + chunk]
             for index in range(done, target):
                 if clock() - started >= DEADLINE_SECONDS:
-                    _write_outputs(out_dir, puzzles, samples, info)
                     return
                 new = generate([puzzles[k]["prompt"] for k in batch], 1000 * round_ + index)
                 for k, sample in zip(batch, new, strict=True):
                     samples[k].append(sample)
-        _write_outputs(out_dir, puzzles, samples, info)
+                _write_outputs(out_dir, puzzles, samples, info)
         done = target
 
 
 def _write_outputs(out_dir: Path, puzzles: list[dict], samples: list[list[Sample]],
                    info: dict) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
     table = io.StringIO()
     writer = csv.writer(table, lineterminator="\n")
     writer.writerow(["id", "answer"])
@@ -146,6 +147,28 @@ def _guarded(tokenizer, complete):
     return generate
 
 
+def _split_when_out_of_memory(complete):
+    """Retry a batch that does not fit on the GPU as two halves.
+
+    A prompt that does not fit on its own gets an empty sample.
+    """
+    def split(token_ids: list, seed: int) -> list[Sample]:
+        import torch
+
+        try:
+            return complete(token_ids, seed)
+        except torch.cuda.OutOfMemoryError:
+            pass
+        # Outside the except block, so the failed batch's tensors can be freed.
+        torch.cuda.empty_cache()
+        if len(token_ids) == 1:
+            return [Sample("", 0)]
+        half = len(token_ids) // 2
+        return split(token_ids[:half], seed) + split(token_ids[half:], seed)
+
+    return split
+
+
 def load_vllm(weights_dir: Path):
     """The normal backend. Untested: vLLM does not run on the development Mac."""
     from vllm import LLM, SamplingParams
@@ -201,7 +224,7 @@ def load_transformers(weights_dir: Path):
             samples.append(Sample(text, end))
         return samples
 
-    return _guarded(tokenizer, complete)
+    return _guarded(tokenizer, _split_when_out_of_memory(complete))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -216,14 +239,20 @@ def main(argv: list[str] | None = None) -> None:
 
     puzzles = read_puzzles(args.input)
     info = weight_info(args.weights_dir)
-    options = {}
+    # Valid files, every answer empty, in case nothing below works.
+    _write_outputs(args.output_dir, puzzles, [[] for _ in puzzles], info)
+
+    generate, options = None, {}
     try:
         generate = load_vllm(args.weights_dir)
     except Exception:
         traceback.print_exc()
-        print("vLLM did not start; falling back to transformers, one sample per puzzle")
+    # Outside the except block, so the failed engine is not kept alive.
+    if generate is None:
+        print("vLLM did not start; falling back to transformers, one sample per puzzle",
+              file=sys.stderr)
         generate = load_transformers(args.weights_dir)
-        options = {"targets": (1,), "chunk": 64}
+        options = {"targets": (1,), "chunk": FALLBACK_CHUNK}
     run(puzzles, generate, args.output_dir, info, started=T0, **options)
 
 

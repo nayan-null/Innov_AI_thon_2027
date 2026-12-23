@@ -1,11 +1,16 @@
 import csv
 import hashlib
 import json
+import sys
+import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
+import transformers
 from safetensors.torch import save_file
+from transformers import BatchEncoding
 
 import solve
 from prompting import CHAT_KWARGS, build_messages
@@ -51,19 +56,24 @@ class Clock:
         return STARTED + (5700 if len(self.generate.calls) >= self.after else 10)
 
 
-def solve_to(out, puzzles, generate, **kwargs):
-    """Run, check that all three files exist and are whole, and read them back."""
-    kwargs.setdefault("clock", lambda: STARTED + 10)
-    run(puzzles, generate, out, INFO, STARTED, **kwargs)
+def read_outputs(out):
+    """Check that all three files exist and are whole, and read them back."""
     with open(out / "predictions.csv", encoding="utf-8", newline="") as f:
         rows = list(csv.DictReader(f))
     with open(out / "generations.jsonl", encoding="utf-8") as f:
         generations = [json.loads(line) for line in f]
-    assert json.loads((out / "run_info.json").read_text(encoding="utf-8")) == INFO
+    json.loads((out / "run_info.json").read_text(encoding="utf-8"))
     assert sorted(p.name for p in out.iterdir()) == [
         "generations.jsonl", "predictions.csv", "run_info.json",
     ]
     return {row["id"]: row["answer"] for row in rows}, generations
+
+
+def solve_to(out, puzzles, generate, **kwargs):
+    kwargs.setdefault("clock", lambda: STARTED + 10)
+    run(puzzles, generate, out, INFO, STARTED, **kwargs)
+    assert json.loads((out / "run_info.json").read_text(encoding="utf-8")) == INFO
+    return read_outputs(out)
 
 
 def test_one_row_per_id_in_input_order(tmp_path):
@@ -198,6 +208,157 @@ def test_main_falls_back_to_one_sample_without_vllm(tmp_path, monkeypatch, vllm_
     ])
     lines = (tmp_path / "out" / "generations.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(lines) == samples
+
+
+def test_a_crash_on_the_second_chunk_keeps_the_first(tmp_path):
+    generate = FakeGenerate()
+
+    def crashes_on_second_call(prompts, seed):
+        if generate.calls:
+            raise RuntimeError("engine died")
+        return generate(prompts, seed)
+
+    with pytest.raises(RuntimeError, match="engine died"):
+        run(PUZZLES, crashes_on_second_call, tmp_path, INFO, STARTED,
+            clock=lambda: STARTED, chunk=1)
+    answers, generations = read_outputs(tmp_path)
+    assert answers == {"p-1": "agrees", "पहेली-2": "", "p-3": ""}
+    assert [g["id"] for g in generations] == ["p-1"]
+
+
+def run_main(tmp_path, monkeypatch, puzzles):
+    """Call `main` on a stand-in weights directory and return the output directory."""
+    for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "VLLM_NO_USAGE_STATS"):
+        monkeypatch.setenv(name, "1")
+    save_file({"w": torch.zeros(2)}, tmp_path / "model.safetensors")
+    (tmp_path / "config.json").write_text("{}")
+    (tmp_path / "in.jsonl").write_text(
+        "".join(json.dumps(p) + "\n" for p in puzzles), encoding="utf-8"
+    )
+    solve.main([
+        "--input", str(tmp_path / "in.jsonl"),
+        "--output-dir", str(tmp_path / "out"),
+        "--weights-dir", str(tmp_path),
+    ])
+    return tmp_path / "out"
+
+
+def fails_to_load(weights_dir):
+    raise RuntimeError("engine did not start")
+
+
+def test_no_backend_still_leaves_three_valid_files(tmp_path, monkeypatch):
+    seen_before_loading = []
+
+    def load_vllm(weights_dir):
+        seen_before_loading.append(read_outputs(tmp_path / "out")[0])
+        fails_to_load(weights_dir)
+
+    monkeypatch.setattr(solve, "load_vllm", load_vllm)
+    monkeypatch.setattr(solve, "load_transformers", fails_to_load)
+    with pytest.raises(RuntimeError):
+        run_main(tmp_path, monkeypatch, PUZZLES)
+    answers, generations = read_outputs(tmp_path / "out")
+    assert list(answers.items()) == [("p-1", ""), ("पहेली-2", ""), ("p-3", "")]
+    assert seen_before_loading == [answers] and generations == []
+
+
+def test_fallback_sends_at_most_32_prompts(tmp_path, monkeypatch, capsys):
+    generate = FakeGenerate()
+    monkeypatch.setattr(solve, "load_vllm", fails_to_load)
+    monkeypatch.setattr(solve, "load_transformers", lambda weights_dir: generate)
+    run_main(tmp_path, monkeypatch, [puzzle(i, f"q{i}") for i in range(70)])
+    assert [len(prompts) for prompts, _ in generate.calls] == [32, 32, 6]
+    assert "engine did not start" in capsys.readouterr().err
+
+
+def test_fallback_loads_after_the_vllm_error_is_released(tmp_path, monkeypatch):
+    class Engine:
+        pass
+
+    held = []
+
+    def load_vllm(weights_dir):
+        engine = Engine()
+        held.append(weakref.ref(engine))
+        fails_to_load(weights_dir)
+
+    def load_transformers(weights_dir):
+        assert sys.exception() is None
+        assert held[0]() is None
+        return FakeGenerate()
+
+    monkeypatch.setattr(solve, "load_vllm", load_vllm)
+    monkeypatch.setattr(solve, "load_transformers", load_transformers)
+    run_main(tmp_path, monkeypatch, PUZZLES)
+
+
+class CharTokenizer:
+    """One token per character of the puzzle; token 0 pads and ends a sequence."""
+
+    pad_token_id = 0
+
+    def apply_chat_template(self, messages, **kwargs):
+        return [ord(c) for c in messages[-1]["content"]]
+
+    def pad(self, encoded, return_tensors):
+        width = max(map(len, encoded["input_ids"]))
+        rows = [[0] * (width - len(ids)) + ids for ids in encoded["input_ids"]]
+        return BatchEncoding({"input_ids": torch.tensor(rows)})
+
+    def decode(self, tokens, skip_special_tokens):
+        return "".join(chr(t) for t in tokens if t)
+
+
+class SmallCardModel:
+    """Echoes each prompt, but runs out of memory above `limit` rows or on "!"."""
+
+    device = "cpu"
+    generation_config = SimpleNamespace(eos_token_id=0)
+
+    def __init__(self, limit):
+        self.limit = limit
+
+    def to(self, device):
+        return self
+
+    def eval(self):
+        return self
+
+    def generate(self, input_ids, **kwargs):
+        if len(input_ids) > self.limit or (input_ids == ord("!")).any():
+            raise torch.cuda.OutOfMemoryError("simulated")
+        # The reply starts straight after the prompts and is padded on the right.
+        width = input_ids.shape[1] + 1
+        replies = [row[row > 0].tolist() for row in input_ids]
+        padded = [ids + [0] * (width - len(ids)) for ids in replies]
+        return torch.cat([input_ids, torch.tensor(padded)], dim=1)
+
+
+def load_small_card(monkeypatch, limit):
+    monkeypatch.setattr(
+        transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: CharTokenizer()
+    )
+    monkeypatch.setattr(
+        transformers.AutoModelForCausalLM, "from_pretrained",
+        lambda *a, **k: SmallCardModel(limit),
+    )
+    return solve.load_transformers(Path("weights"))
+
+
+def test_out_of_memory_batches_are_split(monkeypatch):
+    generate = load_small_card(monkeypatch, limit=2)
+    prompts = ["a", "bb", "ccc", "d", "ee", "f", "g"]
+    samples = generate(prompts, 0)
+    assert [s.text for s in samples] == prompts
+    assert [s.n_tokens for s in samples] == [len(p) + 1 for p in prompts]
+
+
+def test_a_prompt_that_never_fits_in_memory_gets_an_empty_sample(monkeypatch):
+    generate = load_small_card(monkeypatch, limit=8)
+    samples = generate(["a", "!", "c"], 0)
+    assert [s.text for s in samples] == ["a", "", "c"]
+    assert samples[1] == Sample("", 0)
 
 
 @pytest.mark.slow
