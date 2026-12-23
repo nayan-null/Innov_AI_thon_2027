@@ -11,13 +11,13 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 DATASET_METADATA = ROOT / "kaggle_jobs" / "dataset-metadata.json"
-# Never uploaded, even if someone commits them by mistake.
-FORBIDDEN_DIRS = {".venv", ".git", "weights", "research_notes"}
+# Never uploaded: strategy documents, and things that should not be committed at all.
+FORBIDDEN_DIRS = {"docs", "reports", ".venv", ".git", "weights", "research_notes"}
 FORBIDDEN_FILES = {".mcp.json"}
 
 
 def pack(out_dir: Path, root: Path = ROOT) -> Path:
-    """A tarball of the files git tracks, as they are in the working tree."""
+    """A tarball of the tracked files a job may need, as they are in the working tree."""
     listed = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z"], check=True, capture_output=True, text=True
     ).stdout

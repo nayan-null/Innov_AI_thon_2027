@@ -13,13 +13,19 @@ JOBS = Path(__file__).resolve().parent.parent / "kaggle_jobs"
 def test_pack_excludes_secrets(tmp_path):
     names = tarfile.open(pack(tmp_path)).getnames()
     assert not any(n.startswith((".venv", ".git/", "weights", "research_notes")) or n.endswith(".mcp.json") for n in names)
-    assert {"solve.py", "train/sft.py", "requirements.txt", "kaggle_jobs/speed/speed.py"} <= set(names)
+    # Strategy documents stay on this machine.
+    assert not [n for n in names if n.startswith(("docs/", "reports/"))]
+    assert {
+        "solve.py", "voting.py", "prompting.py", "requirements.txt", "requirements-dev.txt",
+        "train/sft.py", "train/merge.py", "train/runlog.py", "evalkit/answers.py",
+        "kaggle_jobs/pack.py", "kaggle_jobs/speed/speed.py",
+    } <= set(names)
 
 
 def test_pack_takes_only_tracked_files_and_never_the_forbidden_ones(tmp_path):
     repo = tmp_path / "repo"
     tracked = ["keep.py", ".mcp.json", "sub/.mcp.json", "weights/model.safetensors",
-               "research_notes/notes.txt", ".venv/pyvenv.cfg"]
+               "research_notes/notes.txt", ".venv/pyvenv.cfg", "docs/plan.md", "reports/strategy.md"]
     for name in [*tracked, "untracked.py"]:
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text("x")
