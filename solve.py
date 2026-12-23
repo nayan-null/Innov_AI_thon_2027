@@ -34,6 +34,14 @@ MAX_NEW_TOKENS = 1024
 TEMPERATURE = 0.6
 TOP_P = 0.95
 FALLBACK_CHUNK = 32  # prompts per batch in the transformers backend
+# Also what the Kaggle speed test measures vLLM with.
+ENGINE_ARGS = {
+    "dtype": "float16",
+    "gpu_memory_utilization": 0.88,
+    "max_model_len": 3072,
+    "max_num_seqs": 128,
+    "enable_prefix_caching": True,
+}
 
 
 @dataclass
@@ -173,14 +181,7 @@ def load_vllm(weights_dir: Path):
     """The normal backend. Untested: vLLM does not run on the development Mac."""
     from vllm import LLM, SamplingParams
 
-    llm = LLM(
-        model=str(weights_dir),
-        dtype="float16",
-        gpu_memory_utilization=0.88,
-        max_model_len=3072,
-        max_num_seqs=128,
-        enable_prefix_caching=True,
-    )
+    llm = LLM(model=str(weights_dir), **ENGINE_ARGS)
 
     def complete(token_ids, seed):
         params = SamplingParams(
