@@ -158,3 +158,47 @@ def test_two_builds_have_the_same_bytes(tmp_path, seeds):
         )
         digests.append(sha256(out.read_bytes()).hexdigest())
     assert digests[0] == digests[1]
+
+
+KIT_ROW = {
+    "id": "arith-1", "family": "arith", "difficulty": 2, "answer_type": "integer",
+    "question": "Q?", "answer": "68", "solution": "working\nANSWER: 68",
+}
+
+
+def _kit_file(tmp_path, count=8):
+    path = tmp_path / "kit.jsonl"
+    path.write_text("".join(
+        json.dumps({**KIT_ROW, "id": f"a-{i}", "question": f"Q{i}?"}) + "\n"
+        for i in range(count)
+    ), encoding="utf-8")
+    return path
+
+
+def test_a_mixed_build_takes_from_the_kit_and_the_generators(tmp_path):
+    config = {
+        "name": "mixed",
+        "kit": {"path": str(_kit_file(tmp_path)), "difficulties": [1, 2, 3]},
+        "groups": [{"families": sorted(FAMILIES)[:2], "levels": [4, 5], "rows": 6}],
+    }
+    rows = build(config)
+    assert len(rows) == 14
+    assert sum(r["family"] == "arith" for r in rows) == 8
+    # The generated block is the only source above the kit's difficulties.
+    assert {r["level"] for r in rows if r["family"] != "arith"} == {4, 5}
+
+
+def test_groups_may_use_different_levels(tmp_path):
+    names = sorted(FAMILIES)
+    config = {"groups": [
+        {"families": names[:1], "levels": [1], "rows": 3},
+        {"families": names[1:2], "levels": [5], "rows": 3},
+    ]}
+    rows = build(config)
+    assert {r["level"] for r in rows if r["family"] == names[0]} == {1}
+    assert {r["level"] for r in rows if r["family"] == names[1]} == {5}
+
+
+def test_a_group_still_refuses_level_six(tmp_path):
+    with pytest.raises(ValueError, match="level 6"):
+        build({"groups": [{"families": sorted(FAMILIES)[:1], "levels": [6], "rows": 2}]})

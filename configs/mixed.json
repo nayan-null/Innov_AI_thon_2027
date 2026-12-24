@@ -1,0 +1,56 @@
+{
+  "name": "mixed",
+  "note": "kit rows carry the real wording at difficulty 1-3; our levels 4-5 are the only source of harder items; the breadth families are the only source outside the kit's eight.",
+  "kit": {
+    "path": "data/kit/train.jsonl",
+    "difficulties": [
+      1,
+      2,
+      3
+    ],
+    "per_family": 3000
+  },
+  "groups": [
+    {
+      "families": [
+        "arithmetic",
+        "blood_relations",
+        "clock_calendar",
+        "coding",
+        "direction",
+        "scheduling",
+        "seating",
+        "series"
+      ],
+      "levels": [
+        4,
+        5
+      ],
+      "rows": 8000
+    },
+    {
+      "families": [
+        "ranking",
+        "inequality",
+        "io_machine",
+        "floor_grid",
+        "age_coin_legs",
+        "invented_rules",
+        "odd_one_out"
+      ],
+      "levels": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "rows": 8000
+    }
+  ],
+  "held_out": [
+    "truth_tellers",
+    "syllogism"
+  ],
+  "seed_base": 0
+}

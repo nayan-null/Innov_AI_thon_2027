@@ -104,25 +104,64 @@ def draw(family: str, count: int, levels, styles, first_seed: int,
     return rows
 
 
-def build(config: dict) -> list[dict]:
-    """The training rows of one config, split evenly between its families."""
-    families = sorted(config["families"])
-    if HARDER_LEVEL in config["levels"]:
+def _group(spec: dict, taken: set[str], seed_base: int) -> list[dict]:
+    """One block of generated rows, split evenly between the block's families."""
+    families = sorted(spec["families"])
+    if HARDER_LEVEL in spec["levels"]:
         raise ValueError(f"level {HARDER_LEVEL} is the harder proxy and is never trained on")
     for name in families:
         if name not in FAMILIES:
             raise KeyError(f"no family {name!r}; registered: {sorted(FAMILIES)}")
-    share, extra = divmod(config["rows"], len(families))
-    taken: set[str] = set()
+    share, extra = divmod(spec["rows"], len(families))
     rows = []
     for number, name in enumerate(families):
         # The remainder goes to the first families, so the counts differ by at
         # most one row between families.
         count = share + (1 if number < extra else 0)
         rows += draw(
-            name, count, config["levels"], config.get("styles"),
-            config.get("seed_base", TRAIN_SEEDS) + number * 1_000, taken,
+            name, count, spec["levels"], spec.get("styles"),
+            seed_base + number * 1_000, taken,
         )
+    return rows
+
+
+def build(config: dict) -> list[dict]:
+    """The training rows of one config.
+
+    Three sources, any of which may be left out: the organisers' kit, which is
+    the real wording at the difficulties it covers; `groups` of generated rows,
+    each with its own families and levels, which is the only source above those
+    difficulties and outside those families; and the older single-group form,
+    kept so existing configs still build.
+    """
+    taken: set[str] = set()
+    rows: list[dict] = []
+    seed_base = config.get("seed_base", TRAIN_SEEDS)
+
+    if "kit" in config:
+        from puzzles.kit import load_kit
+
+        spec = config["kit"]
+        kit_rows, report = load_kit(
+            Path(spec["path"]),
+            difficulties=spec.get("difficulties"),
+            per_family=spec.get("per_family"),
+            seed=spec.get("seed", 0),
+        )
+        print(f"kit: {report['kept']} rows of {report['read']}, "
+              f"{report['dropped_bad_ending']} not ending in their answer, "
+              f"{report['dropped_too_long']} too long")
+        for row in kit_rows:
+            mark = fingerprint(row["prompt"])
+            if mark not in taken:
+                taken.add(mark)
+                rows.append(row)
+
+    for number, spec in enumerate(config.get("groups", [])):
+        rows += _group(spec, taken, seed_base + 100_000 * (number + 1))
+
+    if "families" in config:
+        rows += _group(config, taken, seed_base)
     return rows
 
 
