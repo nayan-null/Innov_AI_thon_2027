@@ -3,7 +3,14 @@
 import re
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
-_MARKER = "ANSWER:"
+# Mirrors the organisers' scorer: any case, optional markdown around the word,
+# an optional "final" in front, and a full-width colon. Written to agree with
+# their `extract_answer` exactly -- a model that writes "Answer: 7" should not
+# score zero because we were stricter than the people marking it.
+_ANSWER_LINE = re.compile(r"ANSWER[*_`]*\s*[:：]\s*(.+)", re.IGNORECASE)
+_NESTED_ANSWER = re.compile(
+    r"[*_`#\s]*(?:final\s+)?ANSWER[*_`]*\s*[:：]\s*(.+)", re.IGNORECASE
+)
 _EDGES = " \"'“”‘’*_`~"
 _NUMBER = r"-?(?:\d+(?:\.\d+)?|\.\d+)"
 _NOT_UNITS = frozenset(
@@ -27,11 +34,22 @@ _DIRECTIONS = {
 
 
 def extract_answer(text: str) -> str | None:
-    """Return the text after the last `ANSWER:`, up to the end of its line."""
-    _, marker, tail = text.rpartition(_MARKER)
-    if not marker:
+    """The answer on the last `ANSWER:` line, or None if there is none.
+
+    `Final Answer:` on its own line before `ANSWER: x` is unwrapped, because the
+    `.+` can cross the newline and capture the second marker with it.
+    """
+    if not text:
         return None
-    return tail.split("\n", 1)[0].strip()
+    found = _ANSWER_LINE.findall(text)
+    if not found:
+        return None
+    # A blank answer line captures only spaces, leaving no line at all.
+    lines = found[-1].strip().splitlines() or [""]
+    answer = lines[0].strip()
+    while nested := _NESTED_ANSWER.match(answer):
+        answer = nested[1].strip()
+    return answer
 
 
 def normalise(ans: str) -> str:

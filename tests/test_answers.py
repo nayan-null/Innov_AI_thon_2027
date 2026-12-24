@@ -55,3 +55,21 @@ def test_direction_is_not_a_unit(word):
 
 def test_very_long_number_does_not_crash():
     assert normalise("9" * 60) == "9" * 60
+
+
+# The organisers' scorer accepts these; being stricter than the people marking
+# the work would turn a scoring answer into an empty submission.
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("so\nAnswer: 42", "42"),
+        ("so\n**Answer**: 42", "42"),
+        ("so\n`answer`: 42", "42"),
+        ("Final Answer:\nANSWER: 42", "42"),
+        ("ANSWER： 42", "42"),
+        ("ANSWER: 1\nmore\nAnswer: 2", "2"),
+        ("ANSWER:   \n", ""),
+    ],
+)
+def test_extract_matches_the_official_scorer(text, expected):
+    assert extract_answer(text) == expected
