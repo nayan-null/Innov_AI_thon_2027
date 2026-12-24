@@ -22,6 +22,7 @@ from pathlib import Path
 INPUT = Path("/kaggle/input")
 INPUT_NAMES = ("dev_inputs.jsonl", "dev_inputs.jsonl.gz")
 EXTRA_PACKAGES = ["accelerate", "datasets"]
+INSTALL_TRIES = 3
 
 
 def write_json(path: Path, content: dict) -> None:
@@ -107,11 +108,19 @@ def main(argv: list[str] | None = None) -> None:
         folder = tmp / "env"
         python = str(folder / "bin" / "python")
         subprocess.run([*uv, "venv", "--python", "3.14", folder], check=True, env=env)
-        subprocess.run(
-            [*uv, "pip", "install", "--python", python, "-r",
-             str(source / "requirements.txt"), *EXTRA_PACKAGES],
-            check=True, env=env, cwd=source,
-        )
+        install = [*uv, "pip", "install", "--python", python, "-r",
+                   str(source / "requirements.txt"), *EXTRA_PACKAGES]
+        # vLLM's dependency tree is large and PyPI sometimes times out part way
+        # through it. A retry costs a minute; losing the run costs the slot.
+        for attempt in range(INSTALL_TRIES):
+            done = subprocess.run(install, env=env, cwd=source)
+            if done.returncode == 0:
+                break
+            report["stages"][f"install_attempt_{attempt + 1}"] = done.returncode
+            write_json(work / "devrun.json", report)
+            if attempt == INSTALL_TRIES - 1:
+                raise RuntimeError(f"the environment would not build in {INSTALL_TRIES} tries")
+            time.sleep(30)
         weights, which = find_weights(python, tmp, env)
         report["model"] = which
     report["weights"] = str(weights)
