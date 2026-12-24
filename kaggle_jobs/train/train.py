@@ -31,8 +31,10 @@ MERGE_RESERVE_SECONDS = 20 * 60
 KILL_GRACE_SECONDS = 45
 BATCH_SIZE = 4  # per card; 8 ran out of memory on 2,048-token rows
 EXTRA_PACKAGES = ["trl==1.20.0", "accelerate", "datasets"]
-# Kaggle unpacks a gzipped dataset file and serves it under the bare name.
-DATA_NAMES = ("main.jsonl.gz", "main.jsonl")
+# Kaggle unpacks a gzipped dataset file and serves it under the bare name, so
+# both forms are looked for. `mixed` comes first: it is the run that includes
+# the organisers' own rows, and `main` is the generated-only set kept beside it.
+DATA_NAMES = ("mixed.jsonl.gz", "mixed.jsonl", "main.jsonl.gz", "main.jsonl")
 
 
 def write_json(path: Path, content: dict) -> None:
