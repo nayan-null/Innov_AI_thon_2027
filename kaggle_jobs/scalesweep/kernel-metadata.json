@@ -1,0 +1,20 @@
+{
+  "id": "INSERT_KAGGLE_USERNAME/puzzle-sft-scalesweep",
+  "title": "puzzle-sft-scalesweep",
+  "code_file": "scalesweep.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "machine_shape": "NvidiaTeslaT4",
+  "dataset_sources": [
+    "INSERT_KAGGLE_USERNAME/puzzle-sft-source"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [
+    "INSERT_KAGGLE_USERNAME/puzzle-sft-train2"
+  ],
+  "model_sources": []
+}
