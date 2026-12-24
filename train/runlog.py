@@ -7,6 +7,13 @@ import platform
 from pathlib import Path
 
 import torch
+from transformers.utils.hub import cached_file
+
+
+def base_revision(model: str, revision: str | None = None) -> str | None:
+    """The Hub commit that `model` resolves to; None for a local directory."""
+    snapshot = Path(cached_file(model, "config.json", revision=revision)).parent
+    return snapshot.name if snapshot.parent.name == "snapshots" else None
 
 
 def sha256_file(path) -> str:

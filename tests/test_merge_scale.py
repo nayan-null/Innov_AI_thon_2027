@@ -7,6 +7,7 @@ they need no download and no GPU.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 import torch
@@ -16,6 +17,7 @@ from train.merge import scaled_adapter
 peft = pytest.importorskip("peft")
 transformers = pytest.importorskip("transformers")
 
+ROOT = Path(__file__).resolve().parent.parent
 TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 
 
@@ -100,3 +102,28 @@ def test_a_partial_merge_is_on_the_line(tiny, tmp_path, scale):
         assert torch.allclose(part[name], want, atol=1e-6), name
         # And it really did move, so the check above is not comparing zeros.
         assert not torch.equal(part[name], base[name]), name
+
+
+def test_merging_does_not_need_the_trainer():
+    """The evaluation environment has peft but not trl.
+
+    The first scale sweep lost three arms because `train.merge` reached
+    `base_revision` through `train.sft`, which imports trl at module scope. The
+    helper now lives in `train.runlog`; this keeps it from drifting back.
+    """
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys, train.merge, train.runlog;"
+        "assert 'trl' not in sys.modules, sorted(m for m in sys.modules if 'trl' in m);"
+        "assert train.runlog.base_revision is train.merge.base_revision"
+    )
+    subprocess.run([sys.executable, "-c", probe], check=True, cwd=ROOT)
+
+
+def test_sft_still_exports_base_revision():
+    """Moving it must not break the trainer or the callers that import it there."""
+    from train import runlog, sft
+
+    assert sft.base_revision is runlog.base_revision

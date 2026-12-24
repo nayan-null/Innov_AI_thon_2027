@@ -20,11 +20,13 @@ import torch
 from datasets import Dataset
 from peft import LoraConfig
 from transformers import AutoTokenizer, TrainerCallback
-from transformers.utils.hub import cached_file
 from trl import SFTConfig, SFTTrainer
 
 from prompting import CHAT_KWARGS, build_messages
-from train.runlog import sha256_file, write_logs
+# base_revision lives in runlog so that merging, which needs no trainer, can
+# import it without trl; it is re-exported here because this is where callers
+# and the tests have always found it.
+from train.runlog import base_revision, sha256_file, write_logs
 
 MAX_ROW_TOKENS = 2048
 EFFECTIVE_BATCH = 32  # batch size x accumulation x processes
@@ -55,12 +57,6 @@ def sample_rows(rows: list, max_rows: int | None, seed: int) -> list:
     rows = list(rows)
     random.Random(seed).shuffle(rows)
     return rows[:max_rows]
-
-
-def base_revision(model: str, revision: str | None = None) -> str | None:
-    """The Hub commit that `model` resolves to; None for a local directory."""
-    snapshot = Path(cached_file(model, "config.json", revision=revision)).parent
-    return snapshot.name if snapshot.parent.name == "snapshots" else None
 
 
 def tokenize_row(tokenizer, row: dict) -> dict:

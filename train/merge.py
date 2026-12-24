@@ -16,8 +16,7 @@ from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from solve import weight_info
-from train.runlog import write_weight_hashes
-from train.sft import base_revision
+from train.runlog import base_revision, write_weight_hashes
 
 
 def scaled_adapter(adapter: Path, scale: float, out: Path) -> Path:
