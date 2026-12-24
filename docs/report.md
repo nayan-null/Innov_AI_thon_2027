@@ -42,78 +42,67 @@ transformers at one sample per puzzle.
 
 ## 2. What was measured
 
-All figures are family-averaged accuracy, as the official metric is, scored by
-code checked against the organisers' `evaluate.py` (agreement on all 1,000 dev
-solutions and on eighteen malformed-output cases).
+Every figure is family-averaged accuracy, as the official metric is, produced by
+running the real `solve.py` on a GPU and scoring the result with the
+organisers' own `evaluate.py`. Our scoring code agrees with theirs on all 1,000
+dev solutions and on eighteen malformed-output cases.
 
-### Fine-tuning, on our own held-out proxies
+### The ablation that matters
 
-Run 1 trained on 24,000 generated rows over nine families at levels 1-5, before
-the starter kit was available.
+Three models, the same 1,000 dev puzzles, the same pipeline:
 
-| Split | Base Qwen3-1.7B | Fine-tuned | Fine-tuned, vote(4) |
-|---|---|---|---|
-| `seen` (our levels 1-3) | 0.411 | **0.729** | **0.764** |
-| `harder` (our level 6, never trained on) | 0.136 | **0.387** | -- |
-
-Level 6 is never in the training data, so `harder` measures transfer to a
-difficulty the model has not seen. It nearly tripled, which is the evidence
-that the fine-tune taught more than the shape of a trace: a model that had only
-learned the template would have gained on `seen` and stalled on `harder`.
-
-Voting adds 3.5 points on `seen` for four times the generation. The first
-tie-breaker is mean generated tokens per puzzle, so that trade is not free.
-
-### On the organisers' own dev set
-
-Our proxies turned out to flatter the model badly. Scored by the organisers'
-`evaluate.py` on the kit's 1,000 labelled dev puzzles, run 1 -- which was
-trained only on our own generated rows, before the kit was available -- reaches
-**0.269** family-averaged accuracy, against **0.729** on our own `seen` proxy.
-
-| Family (kit's naming) | Accuracy |
-|---|---|
-| series | 0.464 |
-| arith | 0.432 |
-| scheduling | 0.304 |
-| calendar | 0.248 |
-| seating | 0.232 |
-| blood | 0.184 |
-| coding | 0.152 |
-| direction | 0.136 |
-
-The gap is the finding. Our generators teach the reasoning but not the
-distribution: `direction` is one of our strongest families on our own puzzles
-(0.78) and the weakest on theirs (0.136), because their direction items are
-near enough a different task. Any number measured only on one's own generated
-data should be read as an upper bound, not an estimate.
-
-Splitting the 1,000 answers by what went wrong:
-
-| Outcome | Share |
-|---|---|
-| Parsed but wrong | 69.5% |
-| Correct | 26.9% |
-| Unparseable for its answer type | 3.6% |
-| No answer produced | 0% |
-
-So this is a reasoning failure, not a formatting one: there is no cheap
-recovery to be had, and the 3.6% unparseable are mostly wrong anyway (`4.05`
-where the answer was `45`).
-
-### Per family, fine-tuned, on our own proxies
-
-| Family | `seen` | `harder` |
+| Model | Trained on | dev accuracy |
 |---|---|---|
-| arithmetic | 1.00 | 0.92 |
-| blood_relations | 0.90 | 0.56 |
-| series | 0.90 | 0.46 |
-| direction | 0.78 | 0.30 |
-| ranking | 0.76 | 0.30 |
-| clock_calendar | 0.62 | 0.56 |
-| scheduling | 0.62 | 0.22 |
-| coding | 0.54 | 0.00 |
-| seating | 0.44 | 0.16 |
+| Qwen3-1.7B, untrained | -- | 0.350 |
+| Run 1 | 24,000 of our generated rows, 9 families | **0.269** |
+| Run 2 | 16,000 kit rows + 8,000 ours at levels 4-5 + 12,000 breadth, 15 families | **0.598** |
+
+**Run 1 made the model worse than not training it at all**, by 8 points, in
+seven of the eight families. This is the central result of the whole exercise.
+Our generators produce correct puzzles with correct solutions -- every one is
+solved twice independently -- and training on them still destroyed real-world
+accuracy, because the model learned our trace template and our distribution and
+then applied that template to puzzles it does not fit. On our own held-out
+proxies the same model looked excellent: 0.729. The gap between 0.729 and 0.269
+is the entire lesson.
+
+Adding the organisers' own 16,000 rows -- 44% of the mix -- turned an 8-point
+regression into a 25-point gain:
+
+| Family | Untrained | Run 1 | Run 2 | Run 2 vs untrained |
+|---|---|---|---|---|
+| arith | 0.680 | 0.432 | 0.808 | +0.128 |
+| blood | 0.288 | 0.184 | 0.808 | **+0.520** |
+| direction | 0.232 | 0.136 | 0.712 | **+0.480** |
+| series | 0.504 | 0.464 | 0.736 | +0.232 |
+| coding | 0.168 | 0.152 | 0.400 | +0.232 |
+| seating | 0.216 | 0.232 | 0.424 | +0.208 |
+| scheduling | 0.312 | 0.304 | 0.472 | +0.160 |
+| calendar | 0.400 | 0.248 | 0.424 | +0.024 |
+
+Every family improved over the untrained model. The two largest gains,
+`blood` and `direction`, are the families where our own wording differed most
+from theirs, which is consistent with the diagnosis: what the model lacked was
+their distribution, not reasoning practice.
+
+### Why the mix is a mix
+
+The kit's `train.jsonl` covers difficulty 1-3 over eight families and nothing
+else. The score is `seen^0.3 x harder^0.3 x unseen^0.4`, so 70% of it concerns
+puzzles the kit does not contain, and the organisers' own baselines show what
+training on it alone costs: 0.245 zero-shot falling to 0.213 after kit-only
+SFT, with the note that it "hurts unseen puzzle types". Our generators are the
+only source of difficulty 4+ material, and of any family outside the eight. So
+run 2 draws 44% from the kit for the distribution, 22% from our levels 4-5 for
+difficulty, and 33% from seven families the kit has never seen.
+
+### Voting
+
+On our own proxies, four-sample voting added 3.5 points to `seen` (0.729 to
+0.764) for four times the generation. It also interacts with the tie-breaker:
+the mean generated tokens per puzzle fell from 1,264 for run 1 to 996 for run
+2, because a more accurate model reaches three-way agreement sooner and skips
+the later rounds.
 
 ## 3. Error analysis
 
