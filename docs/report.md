@@ -64,7 +64,44 @@ learned the template would have gained on `seen` and stalled on `harder`.
 Voting adds 3.5 points on `seen` for four times the generation. The first
 tie-breaker is mean generated tokens per puzzle, so that trade is not free.
 
-### Per family, fine-tuned
+### On the organisers' own dev set
+
+Our proxies turned out to flatter the model badly. Scored by the organisers'
+`evaluate.py` on the kit's 1,000 labelled dev puzzles, run 1 -- which was
+trained only on our own generated rows, before the kit was available -- reaches
+**0.269** family-averaged accuracy, against **0.729** on our own `seen` proxy.
+
+| Family (kit's naming) | Accuracy |
+|---|---|
+| series | 0.464 |
+| arith | 0.432 |
+| scheduling | 0.304 |
+| calendar | 0.248 |
+| seating | 0.232 |
+| blood | 0.184 |
+| coding | 0.152 |
+| direction | 0.136 |
+
+The gap is the finding. Our generators teach the reasoning but not the
+distribution: `direction` is one of our strongest families on our own puzzles
+(0.78) and the weakest on theirs (0.136), because their direction items are
+near enough a different task. Any number measured only on one's own generated
+data should be read as an upper bound, not an estimate.
+
+Splitting the 1,000 answers by what went wrong:
+
+| Outcome | Share |
+|---|---|
+| Parsed but wrong | 69.5% |
+| Correct | 26.9% |
+| Unparseable for its answer type | 3.6% |
+| No answer produced | 0% |
+
+So this is a reasoning failure, not a formatting one: there is no cheap
+recovery to be had, and the 3.6% unparseable are mostly wrong anyway (`4.05`
+where the answer was `45`).
+
+### Per family, fine-tuned, on our own proxies
 
 | Family | `seen` | `harder` |
 |---|---|---|
@@ -131,7 +168,26 @@ per puzzle.
 All data generation, scoring and testing runs on a laptop CPU: the 24,000-row
 training set builds in 2 m 27 s, and the test suite is 450+ tests.
 
-## 5. What we would do with more time
+## 5. Submission mechanics
+
+Checked against the organisers' own tools rather than our reading of them:
+
+- `validate.py` on a real run over all 1,000 dev puzzles: **VALID**, 1,000 ids,
+  no empty answers. Two defects were found this way and fixed -- our
+  `generations.jsonl` lacked the `sample` field the validator requires, and
+  answers were not capped at 64 characters. Every submission before that fix
+  would have been rejected outright.
+- `evaluate.py` against our own scoring: identical extraction and identical
+  verdicts on all 1,000 dev solutions, and on eighteen malformed-output cases.
+  Our extraction had been stricter than theirs -- they accept `Answer: 42` and
+  `**Answer**: 42` in any case -- so output they would have marked correct was
+  becoming an empty submission from us.
+- Mean generated tokens per puzzle, the first tie-breaker: **1,264**, which is
+  high because voting runs up to eight samples per unsettled puzzle.
+- A 1,000-puzzle run takes about 55 minutes of the 120 allowed, start-up
+  included.
+
+## 6. What we would do with more time
 
 - Measure on the kit's own dev set rather than only our proxies, and retrain on
   a mix of the kit's real wording and our harder levels.
