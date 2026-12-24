@@ -35,6 +35,7 @@ PROMPT_FIELDS = ("prompt", "puzzle", "question", "problem", "text", "input",
                  "body", "statement", "puzzle_text", "question_text")
 
 DEADLINE_SECONDS = 95 * 60  # no new work after this
+MAX_ANSWER_CHARS = 64  # the submission validator's limit
 MAX_PROMPT_TOKENS = 2048
 MAX_NEW_TOKENS = 1024
 TEMPERATURE = 0.6
@@ -157,11 +158,24 @@ def _write_outputs(out_dir: Path, puzzles: list[dict], samples: list[list[Sample
     for puzzle, group in zip(puzzles, samples):
         texts = [s.text for s in group]
         answer = extract_answer(texts[pick(texts)]) if texts else None
-        writer.writerow([puzzle["id"], answer or ""])
-        lines += [json.dumps({"id": puzzle["id"], **asdict(s)}) + "\n" for s in group]
+        writer.writerow([puzzle["id"], _one_line(answer)])
+        # `sample` numbers the generation calls for this puzzle; the validator
+        # requires it, along with id, n_tokens and text.
+        lines += [
+            json.dumps({"id": puzzle["id"], "sample": number, **asdict(sample)}) + "\n"
+            for number, sample in enumerate(group)
+        ]
     _replace(out_dir / "predictions.csv", table.getvalue())
     _replace(out_dir / "generations.jsonl", "".join(lines))
     _replace(out_dir / "run_info.json", json.dumps(info, indent=2) + "\n")
+
+
+def _one_line(answer: str | None) -> str:
+    """One line, at most MAX_ANSWER_CHARS: the validator refuses anything longer."""
+    if not answer:
+        return ""
+    flat = " ".join(answer.split())
+    return flat[:MAX_ANSWER_CHARS]
 
 
 def _replace(path: Path, content: str) -> None:

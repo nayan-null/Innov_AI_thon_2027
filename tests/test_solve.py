@@ -139,7 +139,30 @@ def test_generations_record_every_sample(tmp_path):
     generate = FakeGenerate()
     _, generations = solve_to(tmp_path, PUZZLES, generate)
     assert len(generations) == sum(len(prompts) for prompts, _ in generate.calls) == 16
-    assert generations[0] == {"id": "p-1", "text": "thinking\nANSWER: agrees", "n_tokens": 6}
+    # The submission validator requires exactly these four fields.
+    assert generations[0] == {
+        "id": "p-1", "sample": 0, "text": "thinking\nANSWER: agrees", "n_tokens": 6,
+    }
+    assert all({"id", "sample", "n_tokens", "text"} == set(g) for g in generations)
+
+
+def test_generations_number_the_samples_per_puzzle():
+    """`sample` counts the calls for one puzzle, so it restarts at 0 for each."""
+    import tempfile
+    from pathlib import Path as _Path
+
+    with tempfile.TemporaryDirectory() as folder:
+        _, generations = solve_to(_Path(folder), PUZZLES, FakeGenerate())
+    for puzzle in PUZZLES:
+        numbers = [g["sample"] for g in generations if g["id"] == puzzle["id"]]
+        assert numbers == list(range(len(numbers)))
+
+
+def test_an_overlong_answer_is_cut_to_the_validator_limit(tmp_path):
+    generate = FakeGenerate(lambda p: Sample("ANSWER: " + "x" * 200, 5))
+    answers, _ = solve_to(tmp_path, PUZZLES, generate)
+    for value in answers.values():
+        assert len(value) <= 64 and "\n" not in value
 
 
 def test_build_messages_passes_the_puzzle_verbatim():
