@@ -43,7 +43,15 @@ FORMS_BY_LEVEL = {
     5: ("knave", "both_knights", "knight_or", "some_knave", "all_knaves"),
     6: ("knave", "both_knights", "knight_or", "some_knave", "all_knaves"),
 }
-QUESTIONS = ("type_of", "type_of", "count", "who")
+# "who" asks for a comma-separated list of names, which `evalkit.answers`
+# compares as a string: a model that reasons correctly and lists the names in
+# another order would score zero. This family exists to measure generalisation
+# to a mechanism never trained on, so it asks only questions whose answer has
+# one written form.
+# Mostly "count", because "type_of" is a choice between two words and a model
+# that guesses one of them every time would score about half, which would
+# flatter the unseen figure this family exists to measure.
+QUESTIONS = ("count", "count", "type_of")
 
 
 # --- the statements --------------------------------------------------------
