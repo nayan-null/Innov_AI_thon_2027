@@ -202,3 +202,22 @@ def test_groups_may_use_different_levels(tmp_path):
 def test_a_group_still_refuses_level_six(tmp_path):
     with pytest.raises(ValueError, match="level 6"):
         build({"groups": [{"families": sorted(FAMILIES)[:1], "levels": [6], "rows": 2}]})
+
+
+def test_trained_families_comes_from_the_config_not_the_registry():
+    """A held-out family is registered too; it must not land in seen or harder."""
+    from puzzles.build import trained_families
+
+    config = {
+        "groups": [{"families": ["seating", "ranking"], "levels": [1], "rows": 2},
+                   {"families": ["coding"], "levels": [1], "rows": 2}],
+        "held_out": ["truth_tellers", "syllogism"],
+    }
+    assert trained_families(config) == ["coding", "ranking", "seating"]
+
+
+def test_trained_families_drops_a_held_out_name_listed_by_mistake():
+    from puzzles.build import trained_families
+
+    config = {"families": ["seating", "truth_tellers"], "held_out": ["truth_tellers"]}
+    assert trained_families(config) == ["seating"]

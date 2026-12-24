@@ -204,6 +204,21 @@ def read_rows(path: Path) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
+def trained_families(config: dict) -> list[str]:
+    """Which of our own families a config trains on.
+
+    Taken from the config rather than the registry: a held-out family is
+    registered too, and defaulting to everything would have put it in the seen
+    and harder proxies as well as the unseen one.
+    """
+    names: list[str] = []
+    for spec in config.get("groups", []):
+        names += spec["families"]
+    names += config.get("families", [])
+    held_out = set(config.get("held_out", []))
+    return sorted({name for name in names if name not in held_out})
+
+
 def leaks(rows: list[dict], proxy: list[dict]) -> list[str]:
     """Prompts that appear both in training and in a proxy."""
     return sorted(fingerprints(proxy) & fingerprints(rows))
@@ -252,8 +267,7 @@ def main(argv: list[str] | None = None) -> None:
         avoid = fingerprints(read_rows(args.exclude)) if args.exclude else set()
         if args.proxies and not args.exclude:
             print("WARNING: no --exclude, so a proxy item may be a training puzzle")
-        made = proxies(config.get("families", sorted(FAMILIES)),
-                       config.get("held_out", []), avoid)
+        made = proxies(trained_families(config), config.get("held_out", []), avoid)
         for name, rows in made.items():
             if rows:
                 written = write_rows(args.out / f"{name}.jsonl.gz", rows)
