@@ -52,10 +52,27 @@ def find_one(folder: Path, names) -> Path:
     raise FileNotFoundError(f"none of {names} is under {folder}")
 
 
-def find_weights() -> Path:
+BASE_MODEL = "Qwen/Qwen3-1.7B"
+
+
+def find_weights(python: str, tmp: Path, env: dict) -> tuple[Path, str]:
+    """The trained weights if a training kernel is mounted, else the base model.
+
+    With no `kernel_sources`, this job measures the untrained model on the same
+    puzzles, which is the comparison the report's ablation needs. solve.py runs
+    offline and wants a directory, so the base model is fetched here first.
+    """
     for found in sorted(INPUT.rglob("merged/config.json")):
-        return found.parent
-    raise FileNotFoundError(f"no merged/config.json under {INPUT}")
+        return found.parent, "trained"
+    target = tmp / "base"
+    subprocess.run(
+        [python, "-c",
+         "import sys; from huggingface_hub import snapshot_download;"
+         " print(snapshot_download(sys.argv[1], local_dir=sys.argv[2]))",
+         BASE_MODEL, str(target)],
+        check=True, env=env,
+    )
+    return target, "base"
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -83,6 +100,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.dry_run:
         python = sys.executable
         weights = Path(os.environ.get("DEVRUN_WEIGHTS", "out/merged")).resolve()
+        report["model"] = "dry-run"
     else:
         subprocess.run([sys.executable, "-m", "pip", "install", "uv"], check=True, env=env)
         uv = [sys.executable, "-m", "uv"]
@@ -94,7 +112,8 @@ def main(argv: list[str] | None = None) -> None:
              str(source / "requirements.txt"), *EXTRA_PACKAGES],
             check=True, env=env, cwd=source,
         )
-        weights = find_weights()
+        weights, which = find_weights(python, tmp, env)
+        report["model"] = which
     report["weights"] = str(weights)
     write_json(work / "devrun.json", report)
 
