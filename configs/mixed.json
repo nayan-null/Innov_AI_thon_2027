@@ -1,6 +1,6 @@
 {
   "name": "mixed",
-  "note": "kit rows carry the real wording at difficulty 1-3; our levels 4-5 are the only source of harder items; the breadth families are the only source outside the kit's eight.",
+  "note": "The organisers' own baseline says fine-tuning on the kit alone LOWERS the objective, 0.245 zero-shot to 0.213, because the unseen term collapses. So the kit supplies the real wording for seen and no more than half the rows; our levels 4-5 are the only source of harder items; and seven families the kit does not contain carry the breadth the unseen term is scored on.",
   "kit": {
     "path": "data/kit/train.jsonl",
     "difficulties": [
@@ -8,7 +8,7 @@
       2,
       3
     ],
-    "per_family": 3000
+    "per_family": 2000
   },
   "groups": [
     {
@@ -45,7 +45,7 @@
         4,
         5
       ],
-      "rows": 8000
+      "rows": 12000
     }
   ],
   "held_out": [
