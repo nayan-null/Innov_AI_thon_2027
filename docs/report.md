@@ -126,10 +126,13 @@ likely to be right about the reasoning and wrong about the direction.
 which is a multi-step arithmetic procedure; the model reproduces the procedure's
 shape and makes arithmetic slips inside it.
 
-**What the training loss did not tell us.** Final training loss was 0.044,
-which on formulaic traces mostly measures how quickly the template was learned.
-It is not a useful signal of reasoning: `seen` and `harder` differ by 34 points
-at the same loss.
+**The training loss carried no signal at all.** The two runs end at
+practically the same place -- the mean loss over the last 10% of steps is 0.0441
+for run 1 and 0.0446 for run 2, from near-identical curves starting at 2.43 --
+and they are 33 points apart on the organisers' data, one of them below the
+untrained model. Anyone selecting a checkpoint by validation loss on this kind
+of data would have chosen wrongly with complete confidence. Only an end-to-end
+score on the real distribution distinguished them.
 
 **Limits of this analysis.** It is drawn from our own generators' distribution.
 The kit's wording differs from ours -- its arithmetic is cricket-themed and its
@@ -141,8 +144,12 @@ bound what the model does on puzzles like ours, not necessarily on theirs.
 | Job | Hardware | Wall-clock | Card-hours |
 |---|---|---|---|
 | Speed test | 2 x Tesla T4 | 0.69 h | 1.4 |
-| Training run 1 | 2 x Tesla T4 | 1.85 h | 3.7 |
-| Evaluation (5 arms, 2,250 generations) | 1 x Tesla T4 | 0.44 h | 0.4 |
+| Training run 1 (24,000 rows, 750 steps) | 2 x Tesla T4 | 1.85 h | 3.7 |
+| Training run 2 (36,000 rows, 1,125 steps) | 2 x Tesla T4 | 3.27 h | 6.5 |
+| Evaluation on our proxies (5 arms) | 1 x Tesla T4 | 0.44 h | 0.4 |
+| Dev run, run 1 | 1 x Tesla T4 | 0.92 h | 0.9 |
+| Dev run, untrained base | 1 x Tesla T4 | 0.85 h | 0.9 |
+| Dev run, run 2 | 1 x Tesla T4 | 0.52 h | 0.5 |
 
 Two T4s are billed once as session wall-clock, not twice, which the budget
 assumed and the quota confirmed.
