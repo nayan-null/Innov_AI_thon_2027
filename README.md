@@ -51,43 +51,55 @@ back to transformers at one sample per puzzle.
 
 ## Reproducing the weights
 
+**The submitted weights are run 2: `configs/mixed.json`, 36,000 rows, fifteen
+families.** `configs/main.json` builds run 1, the 24,000-row generated-only set
+whose failure the report's ablation turns on; it is not the submission.
+
 Requires two GPUs. We used Kaggle's two T4s; the speed test and every run log
-are in `docs/measurements.md`.
+are in `docs/measurements.md`, and the submitted run's own logs are in `logs/`.
 
 ```sh
 python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 
-# 1. Build the training set: 24,000 rows, nine families, levels 1-5.
-#    Deterministic -- the SHA-256 below is checked into the run log.
-.venv/bin/python -m puzzles.build --config configs/main.json --out data/main.jsonl.gz
+# 1. Build the training set the submitted weights were trained on.
+#    Deterministic: this must reproduce the data_sha256 in logs/config.json,
+#    af8ccd5deb13366056d31d8e66209e6e3764acb29cf618c52e16af874659d6fa.
+.venv/bin/python -m puzzles.build --config configs/mixed.json --out data/mixed.jsonl.gz
 
 # 2. Build the local evaluation proxies, excluding every training puzzle.
-.venv/bin/python -m puzzles.build --proxies --config configs/main.json \
-    --exclude data/main.jsonl.gz --out data/proxies
+.venv/bin/python -m puzzles.build --proxies --config configs/mixed.json \
+    --exclude data/mixed.jsonl.gz --out data/proxies
 
 # 3. Fine-tune on two GPUs. TRL refuses a plain `python -m train.sft` here.
+#    1,125 steps, one epoch, seed 0, effective batch 32.
 .venv/bin/python -m torch.distributed.run --standalone --nproc_per_node 2 \
-    -m train.sft --data data/main.jsonl.gz --model Qwen/Qwen3-1.7B \
+    -m train.sft --data data/mixed.jsonl.gz --model Qwen/Qwen3-1.7B \
     --out out/run --batch-size 4
 
-# 4. Merge the adapter into the base model and hash the result.
-.venv/bin/python -m train.merge --adapter out/run/checkpoint-<N> \
+# 4. Merge the adapter into the base model and hash the result. The SHA-256
+#    must come out as a7c6a3697733bf4ac902a3806d2b7ab36e787f6dc1b7dcb649aaa0aaffb3efd3.
+.venv/bin/python -m train.merge --adapter out/run/checkpoint-1125 \
     --model Qwen/Qwen3-1.7B --out out/merged --logs out/run/logs
 ```
 
-`data/main.jsonl.gz` is not committed: the build is deterministic, and the gzip
-carries neither a timestamp nor a filename, so the same rows give the same bytes
-on any machine. `out/run/logs/config.json` records the hash of the exact file
-that was trained on.
+`data/mixed.jsonl.gz` is committed, and the build is deterministic besides: the
+gzip carries neither a timestamp nor a filename, so the same rows give the same
+bytes on any machine, whatever `PYTHONHASHSEED` is. Step 1 can therefore be
+checked against the committed file before a GPU is touched.
 
-On Kaggle the same two steps run as private kernels, which is how the submitted
-weights were made:
+`--scale` on step 4 merges only part of the adapter, which the report uses to
+measure what the fine-tune cost on unseen puzzle types; the submission is the
+default, the whole adapter.
+
+On Kaggle these steps run as private kernels, which is how the submitted
+weights were actually made:
 
 ```sh
 .venv/bin/python -m kaggle_jobs.pack out/upload   # tracked sources only, no secrets
 .venv/bin/kaggle datasets create -p out/upload    # private by default
 .venv/bin/kaggle kernels push -p kaggle_jobs/train --accelerator NvidiaTeslaT4
 .venv/bin/kaggle kernels push -p kaggle_jobs/evaluate --accelerator NvidiaTeslaT4
+.venv/bin/kaggle kernels push -p kaggle_jobs/scalesweep --accelerator NvidiaTeslaT4
 ```
 
 Set your Kaggle username in each `kernel-metadata.json` first; the repository

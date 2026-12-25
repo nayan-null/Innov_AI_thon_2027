@@ -9,4 +9,10 @@ __pycache__/
 *.safetensors
 out/
 .DS_Store
-data/
+data/*
+!data/README.md
+!data/main.jsonl.gz
+!data/mixed.jsonl.gz
+!data/proxies/
+data/proxies/*
+!data/proxies/*.jsonl.gz

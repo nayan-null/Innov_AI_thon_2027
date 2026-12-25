@@ -1,0 +1,8 @@
+{
+  "gpus": [
+    "Tesla T4",
+    "Tesla T4"
+  ],
+  "gpu_hours": 6.580252253656667,
+  "platform": "Linux-6.18.67+-x86_64-with-glibc2.39"
+}
