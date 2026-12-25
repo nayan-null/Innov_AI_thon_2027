@@ -2,8 +2,7 @@ torch==2.13.0
 transformers==5.19.0
 peft==0.22.0
 trl==1.20.0
-reasoning-gym==0.1.25
-datasets
-accelerate
+datasets==5.2.0
+accelerate==1.16.0
 pytest
 kaggle

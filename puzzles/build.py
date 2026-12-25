@@ -1,7 +1,8 @@
 """Assemble the training set and the local evaluation proxies from the generators.
 
-    python -m puzzles.build --config configs/main.json --out data/main.jsonl.gz
-    python -m puzzles.build --proxies --out data/proxies
+    python -m puzzles.build --config configs/mixed.json --out data/mixed.jsonl.gz
+    python -m puzzles.build --proxies --config configs/mixed.json \\
+        --exclude data/mixed.jsonl.gz --out data/proxies
 
 A config names the families to train on, the levels to draw from and how many
 rows in total; the rows are split evenly between the families. Level 6 is never
@@ -9,8 +10,8 @@ trained on: it is the harder proxy. Proxy items come from seed ranges disjoint
 from the training ones, and every build is checked for prompts shared between a
 training row and a proxy item.
 
-No starter kit was released, so there is no kit adapter and `seen` is drawn from
-our own level 1-3 generators rather than from `dev.jsonl`.
+The `seen` proxy is our own generators at levels 1-3; the kit's `dev.jsonl`
+measures the organisers' wording separately.
 """
 
 import argparse
@@ -38,7 +39,7 @@ SEEN_PER_FAMILY = 50
 MAX_ROW_TOKENS = 2048
 ROW_FIELDS = ("family", "level", "prompt", "trace", "answer")
 
-# Budget from the plan, checked on the real files before any GPU run.
+# Trace-length budget, checked on the built files before any GPU run.
 TRACE_MEDIAN = 350
 TRACE_P90 = 600
 TRACE_MAX = 800

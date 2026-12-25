@@ -1,14 +1,14 @@
 """The training run on Kaggle's two T4s: LoRA fine-tune, merge, and keep the logs.
 
 Kaggle runs this file as a script. It unpacks the source dataset, builds the
-same pinned environment the speed test measured, trains, merges, and leaves the
+pinned environment, trains, merges, and leaves the
 weights and the required `logs/` folder in /kaggle/working.
 
     python kaggle_jobs/train/train.py --dry-run --work DIR --tmp DIR
 
 Every stage writes into results.json as it finishes, so a run that dies still
-says how far it got. Batch 4 with accumulation 8 comes from the speed test:
-batch 8 ran out of memory on long rows, and an out-of-memory death mid-run
+says how far it got. Batch 4 per card with accumulation 4 on two cards
+gives the effective batch of 32: batch 8 ran out of memory on long rows, and an out-of-memory death mid-run
 cannot be afforded.
 """
 
@@ -30,7 +30,7 @@ BUDGET_SECONDS = 11 * 3600  # Kaggle stops a session at 12 hours
 MERGE_RESERVE_SECONDS = 20 * 60
 KILL_GRACE_SECONDS = 45
 BATCH_SIZE = 4  # per card; 8 ran out of memory on 2,048-token rows
-EXTRA_PACKAGES = ["trl==1.20.0", "accelerate", "datasets"]
+EXTRA_PACKAGES = ["trl==1.20.0", "accelerate==1.16.0", "datasets==5.2.0"]
 # Kaggle unpacks a gzipped dataset file and serves it under the bare name, so
 # both forms are looked for. `mixed` comes first: it is the run that includes
 # the organisers' own rows, and `main` is the generated-only set kept beside it.
@@ -160,7 +160,7 @@ def environment(source: Path, tmp: Path, **extra) -> dict:
 
 
 def build_environment(job: Job, source: Path, tmp: Path, env: dict) -> str | None:
-    """The pinned environment the speed test proved, or None if it will not build."""
+    """The pinned environment, or None if it will not build."""
     install = [sys.executable, "-m", "pip", "install", "uv"]
     if not job.stage("install_uv", install, timeout=600, env=env):
         return None

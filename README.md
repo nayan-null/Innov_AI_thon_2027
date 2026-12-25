@@ -1,161 +1,136 @@
-# Small-model puzzle reasoning
+# Small brain, big reasoning
 
 A LoRA fine-tune of **Qwen/Qwen3-1.7B** (1,720,574,976 parameters) that solves
-aptitude-style reasoning puzzles, trained on traces from verified generators we
-wrote ourselves. Inference runs offline through vLLM with self-consistency
-voting, and never reads the puzzle text except to pass it to the model.
+logic and aptitude puzzles, built for Innov-AI-tion 2027 (Elan & nVision, IIT
+Hyderabad). It is trained on a mix of the organisers' worked solutions and
+puzzles from 15 generators we wrote, and runs offline through vLLM with
+self-consistency voting.
+
+| | Untrained | Submitted |
+|---|---|---|
+| Organisers' dev set, 1,000 puzzles, official scorer | 0.350 | **0.598** |
+| Estimated objective on our own proxies | 0.518 | **0.542** |
+
+The full story, including a first run that scored *below* the untrained model,
+is in [`docs/report.pdf`](docs/report.pdf).
 
 ## Approach
 
-The problem is that a 1.7B model has to reason, and there is no large supply of
-puzzles with correct worked solutions to teach it from. So we generate them.
+**The training mix** (`configs/mixed.json`, 36,000 rows) has three parts, one for
+each part of the score:
 
-**Every puzzle is solved twice, independently.** A family generates a puzzle and
-a worked solution; a separate solver then recovers the answer from the stored
-`facts` alone, without seeing the generator's answer or its trace. A puzzle is
-only used if the independent solver finds **exactly one** answer and the trace
-ends in it. For the constraint families that solver is a brute-force search
-(`puzzles/csp.py: all_solutions`); for the rest it is a replay of the walk, the
-date arithmetic, the family tree, or the rule.
-
-**The write-up is a deduction, not a search.** `puzzles/csp.py: explain` never
-calls the solver. It filters one clue at a time and writes down each step, so a
-trace shows reasoning a reader can follow rather than an enumeration. Every
-family writes each puzzle in at least two styles, so the model does not learn one
-phrasing of one method.
-
-**Nine families**, each at six levels, `level n` using `n + 2` people or steps:
-
-| Family | Mechanism | Independent solver |
+| Rows | Source | Purpose |
 |---|---|---|
-| `seating` | rows facing north or south, circles facing the centre | brute-force CSP |
-| `ranking` | taller-than, k-th from the top, between | brute-force CSP |
-| `scheduling` | people over days and sessions | brute-force CSP |
-| `blood_relations` | a family tree, gender revealed indirectly | search over every gender assignment the clues allow |
-| `direction` | walks with diagonal turns | exact replay; coordinates kept as `a + b·√2/2` with rational parts |
-| `clock_calendar` | clock angles, drifting clocks, leap-year spans | `datetime` and `Fraction`; the trace counts odd days by hand |
-| `arithmetic` | chained ratio, work, speed and percentage steps | `Fraction` throughout, so the printed working cannot disagree with the answer |
-| `series` | next term | every rule in an explicit list that fits the shown terms must agree |
-| `coding` | letter substitution | every rule in an explicit list consistent with the examples must agree |
+| 16,000 | the kit's `train.jsonl`, 2,000 per family, difficulty 1-3 | the real wording |
+| 8,000 | our generators for the same 8 families, levels 4-5 | harder puzzles |
+| 12,000 | 7 families the kit does not have, levels 1-5 | breadth |
 
-**Ambiguity is designed out, not hoped away.** A puzzle is rejected if a second
-rule in the list predicts a different answer, if a relation word is not unique
-under some allowed gender assignment, or if any single clue already answers the
-question — checked exactly, by solving with that clue alone, wherever the search
-is small enough to do so.
+**Every generated puzzle is solved twice.** The generator writes a puzzle and a
+worked solution; a separate solver recovers the answer from the puzzle's stored
+facts, without seeing the generator's answer. The puzzle is kept only if the
+solver finds exactly one answer and the worked solution ends in it.
 
-**Inference** samples in rounds of 1, 4, then 8, stopping early once three
-samples agree (`voting.py`), writes valid output files before the model is even
-loaded, and starts no new work after 95 minutes. If vLLM will not start it falls
-back to transformers at one sample per puzzle.
+**The worked solution is a deduction, not a search.** It applies one clue at a
+time and writes each step down. Each family has at least two writing styles.
 
-## Reproducing the weights
+**Inference** (`solve.py`) samples each puzzle 4 times, and up to 8 when fewer
+than three samples agree. It writes valid output files before loading the model,
+starts no new work after 95 minutes, and falls back to transformers if vLLM will
+not start. It never reads the puzzle text except to pass it to the model.
 
-**The submitted weights are run 2: `configs/mixed.json`, 36,000 rows, fifteen
-families.** `configs/main.json` builds run 1, the 24,000-row generated-only set
-whose failure the report's ablation turns on; it is not the submission.
+### Families
 
-Requires two GPUs. We used Kaggle's two T4s; the speed test and every run log
-are in `docs/measurements.md`, and the submitted run's own logs are in `logs/`.
+| | Families |
+|---|---|
+| In the kit, and generated at levels 4-5 | `seating`, `blood_relations`, `scheduling`, `direction`, `coding`, `series`, `clock_calendar`, `arithmetic` |
+| Generated for breadth | `ranking`, `inequality`, `io_machine`, `floor_grid`, `age_coin_legs`, `invented_rules`, `odd_one_out` |
+| Held out of training, to estimate `unseen` | `truth_tellers`, `syllogism` |
 
-```sh
-python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+## Setup
 
-# 1. Build the training set the submitted weights were trained on.
-#    Deterministic: this must reproduce the data_sha256 in logs/config.json,
-#    af8ccd5deb13366056d31d8e66209e6e3764acb29cf618c52e16af874659d6fa.
-.venv/bin/python -m puzzles.build --config configs/mixed.json --out data/mixed.jsonl.gz
-
-# 2. Build the local evaluation proxies, excluding every training puzzle.
-.venv/bin/python -m puzzles.build --proxies --config configs/mixed.json \
-    --exclude data/mixed.jsonl.gz --out data/proxies
-
-# 3. Fine-tune on two GPUs. TRL refuses a plain `python -m train.sft` here.
-#    1,125 steps, one epoch, seed 0, effective batch 32.
-.venv/bin/python -m torch.distributed.run --standalone --nproc_per_node 2 \
-    -m train.sft --data data/mixed.jsonl.gz --model Qwen/Qwen3-1.7B \
-    --out out/run --batch-size 4
-
-# 4. Merge the adapter into the base model and hash the result. The SHA-256
-#    must come out as a7c6a3697733bf4ac902a3806d2b7ab36e787f6dc1b7dcb649aaa0aaffb3efd3.
-.venv/bin/python -m train.merge --adapter out/run/checkpoint-1125 \
-    --model Qwen/Qwen3-1.7B --out out/merged --logs out/run/logs
-```
-
-`data/mixed.jsonl.gz` is committed, and the build is deterministic besides: the
-gzip carries neither a timestamp nor a filename, so the same rows give the same
-bytes on any machine, whatever `PYTHONHASHSEED` is. Step 1 can therefore be
-checked against the committed file before a GPU is touched.
-
-`--scale` on step 4 merges only part of the adapter, which the report uses to
-measure what the fine-tune cost on unseen puzzle types; the submission is the
-default, the whole adapter.
-
-On Kaggle these steps run as private kernels, which is how the submitted
-weights were actually made:
+Python 3.14. Inference needs one GPU; training used Kaggle's two free T4s.
 
 ```sh
-.venv/bin/python -m kaggle_jobs.pack out/upload   # tracked sources only, no secrets
-.venv/bin/kaggle datasets create -p out/upload    # private by default
-.venv/bin/kaggle kernels push -p kaggle_jobs/train --accelerator NvidiaTeslaT4
-.venv/bin/kaggle kernels push -p kaggle_jobs/evaluate --accelerator NvidiaTeslaT4
-.venv/bin/kaggle kernels push -p kaggle_jobs/scalesweep --accelerator NvidiaTeslaT4
+python3.14 -m venv .venv
+.venv/bin/pip install -r requirements.txt       # inference (vLLM; Linux with CUDA)
+.venv/bin/pip install -r requirements-dev.txt   # data generation, training, tests
 ```
-
-Set your Kaggle username in each `kernel-metadata.json` first; the repository
-keeps a placeholder rather than an account name.
 
 ## Running inference
 
 ```sh
-.venv/bin/python solve.py --input PUZZLES.jsonl --output-dir OUT --weights-dir WEIGHTS
+python solve.py --input test_inputs.jsonl --output-dir out/ --weights-dir weights/
 ```
 
-No starter kit was released, so the input's field names are not known.
-`solve.py` tries the likely names for the id and the puzzle text, falls back to
-the longest string in the row, accepts an unrecognised id field only when its
-values are short and unique across every row, and prints which fields it read.
+`weights/` is the merged model. The script writes `predictions.csv`,
+`generations.jsonl` and `run_info.json`.
+
+## Reproducing the weights
+
+```sh
+# 1. Build the training set. Needs the kit's train.jsonl at data/kit/train.jsonl.
+#    The result is also committed, so this step can be skipped or checked:
+#    the rebuild is byte-identical to data/mixed.jsonl.gz.
+python -m puzzles.build --config configs/mixed.json --out data/mixed.jsonl.gz
+
+# 2. Fine-tune on two GPUs: 1,125 steps, one epoch, about 3.3 hours on two T4s.
+REV=70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
+python -m torch.distributed.run --standalone --nproc_per_node 2 \
+    -m train.sft --data data/mixed.jsonl.gz --model Qwen/Qwen3-1.7B \
+    --revision $REV --out out/run --batch-size 4
+
+# 3. Merge the adapter into the base model, and hash the result.
+python -m train.merge --adapter out/run/checkpoint-1125 --model Qwen/Qwen3-1.7B \
+    --revision $REV --out out/merged --logs out/run/logs
+```
+
+| File | SHA-256 |
+|---|---|
+| `mixed.jsonl`, uncompressed | `af8ccd5deb13366056d31d8e66209e6e3764acb29cf618c52e16af874659d6fa` |
+| submitted `model.safetensors` | `a7c6a3697733bf4ac902a3806d2b7ab36e787f6dc1b7dcb649aaa0aaffb3efd3` |
+
+Everything is seeded, and [`logs/`](logs/) holds the exact configuration and
+package versions of the submitted run. We trained this configuration once, so we
+have not tested whether a second GPU run gives bit-identical weights.
+
+### On Kaggle
+
+The submitted weights were made this way. Replace `INSERT_KAGGLE_USERNAME` in
+each `*-metadata.json` first. Every asset is private.
+
+```sh
+python -m kaggle_jobs.pack out/upload              # code and generated data
+kaggle datasets create -p out/upload
+kaggle kernels push -p kaggle_jobs/train           # writes merged/, adapter/, logs/
+# once training has finished:
+kaggle kernels push -p kaggle_jobs/evaluate        # base and trained, on the proxies
+kaggle kernels push -p kaggle_jobs/scalesweep      # the partial-merge ablation
+kaggle kernels push -p kaggle_jobs/devrun          # solve.py on the dev set
+```
+
+`devrun` also needs `dev_inputs.jsonl` in the dataset: the kit's `dev.jsonl` with
+only `id` and `question` kept. Score its `predictions.csv` with the kit's
+`evaluate.py`.
 
 ## Layout
 
-| Path | Responsibility |
+| Path | Contents |
 |---|---|
-| `puzzles/core.py` | the contract every family keeps, and the registry |
-| `puzzles/csp.py` | brute-force solver, and the separate deduction tracer |
-| `puzzles/families/` | one family per file; a new file registers itself |
-| `puzzles/build.py` | assemble the training set and the proxies |
-| `train/` | LoRA fine-tune, merge, and the required run logs |
-| `solve.py`, `voting.py`, `prompting.py` | inference, the stop rule, the one chat format |
-| `evalkit/` | answer extraction and normalisation, family-averaged accuracy |
-| `kaggle_jobs/` | the private Kaggle jobs: speed test, training, evaluation |
+| `solve.py`, `voting.py`, `prompting.py` | inference, the voting rule, the one chat format |
+| `evalkit/` | answer extraction, normalisation and scoring |
+| `puzzles/` | generators (`families/`), solver and deduction writer (`csp.py`), kit reader (`kit.py`), dataset builder (`build.py`) |
+| `configs/` | `mixed.json` is the submitted run; `main.json` is run 1, kept for the ablation |
+| `data/` | the generated training data and local proxies |
+| `train/` | LoRA fine-tune, merge, run logs |
+| `kaggle_jobs/` | training and evaluation as private Kaggle jobs |
+| `logs/` | logs of the run that produced the submitted weights |
+| `docs/` | the report, and the raw measurements behind it |
+| `tests/` | `python -m pytest -q`, about 13 minutes |
 
-## Testing
-
-```sh
-.venv/bin/pytest -q          # 457 tests; the family contract is most of them
-```
-
-The contract test runs every registered family at every level and style over 40
-seeds, checking that the independent solver agrees, that the trace ends in the
-answer, that regeneration from the same seed is identical, that the only
-difference between styles is the write-up, and that no trace exceeds 800 tokens.
-
-## Limitations
-
-- **The unseen term is not measured.** The competition scores
-  `seen^0.3 x harder^0.3 x unseen^0.4`, and with no family held out of training
-  there is nothing local to measure the 40% term against. `seen` and `harder`
-  are measured; the objective reported in `docs/measurements.md` is explicitly
-  the two measured terms only, and is not the competition's score.
-- No starter kit was released, so `seen` is drawn from our own level 1-3
-  generators rather than from `dev.jsonl`, and the input field names in
-  `solve.py` are an informed guess rather than a known format.
-- `arithmetic` prompts at levels 5-6 read as mechanical chains rather than
-  natural word problems. Levels 1-3, which imitate the given data, read
-  naturally.
-- `blood_relations` has four phrasings per clue type, but they are syntactic
-  variants rather than genuinely different sentence shapes.
+To read some generated puzzles:
+`python -m puzzles.show --family ranking --level 3 --n 5`
 
 ## Disclosures
 
-Every model, dataset and tool used is listed in `DISCLOSURES.md`.
+Every model, dataset, library and AI tool is listed in
+[`DISCLOSURES.md`](DISCLOSURES.md).

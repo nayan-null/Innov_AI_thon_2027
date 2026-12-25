@@ -24,11 +24,9 @@ from evalkit.answers import extract_answer
 from prompting import CHAT_KWARGS, build_messages
 from voting import pick, settled
 
-# Input field names; Task 9 changes them if the real kit differs.
-# No starter kit was released, so the input's field names are not known. These
-# are tried in order; the first that a row carries is used for every row, and
-# the choice is printed so the run log says which it was. Guessing beats
-# failing: a loud failure on the organisers' machine scores nothing.
+# Input field names. The starter kit uses `id` and `question`; the others are a
+# safety net, since failing on a renamed field would score nothing. They are
+# tried in order, and the choice is printed so the run log says which it was.
 ID_FIELDS = ("id", "puzzle_id", "problem_id", "question_id", "example_id", "qid",
              "uid", "index", "idx")
 PROMPT_FIELDS = ("prompt", "puzzle", "question", "problem", "text", "input",
@@ -41,7 +39,7 @@ MAX_NEW_TOKENS = 1024
 TEMPERATURE = 0.6
 TOP_P = 0.95
 FALLBACK_CHUNK = 32  # prompts per batch in the transformers backend
-# Also what the Kaggle speed test measures vLLM with.
+# Shared with the evaluation jobs, so they measure what a submission runs.
 ENGINE_ARGS = {
     "dtype": "float16",
     "gpu_memory_utilization": 0.88,
@@ -252,7 +250,7 @@ def _split_when_out_of_memory(complete):
 
 
 def load_vllm(weights_dir: Path):
-    """The normal backend. Untested: vLLM does not run on the development Mac."""
+    """The normal backend. Exercised on Kaggle; vLLM does not run on a Mac."""
     from vllm import LLM, SamplingParams
 
     llm = LLM(model=str(weights_dir), **ENGINE_ARGS)

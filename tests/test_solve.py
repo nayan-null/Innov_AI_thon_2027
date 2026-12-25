@@ -187,7 +187,7 @@ def _read(tmp_path, text):
     return read_puzzles(path)
 
 
-# No starter kit was released, so these are the shapes the input might take.
+# The kit uses `id` and `question`; these are other shapes the input might take.
 @pytest.mark.parametrize(
     "row,expected",
     [

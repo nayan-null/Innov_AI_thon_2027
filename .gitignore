@@ -5,6 +5,7 @@
 .superpowers/
 weights/
 research_notes/
+.pytest_cache/
 __pycache__/
 *.safetensors
 out/

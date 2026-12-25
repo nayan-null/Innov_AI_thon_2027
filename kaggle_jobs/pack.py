@@ -11,8 +11,8 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 DATASET_METADATA = ROOT / "kaggle_jobs" / "dataset-metadata.json"
-# Never uploaded: strategy documents, and things that should not be committed at all.
-FORBIDDEN_DIRS = {"docs", "reports", ".venv", ".git", "weights", "research_notes"}
+# Never uploaded: documents, and things that should not be committed at all.
+FORBIDDEN_DIRS = {"docs", ".venv", ".git", "weights", "research_notes"}
 FORBIDDEN_FILES = {".mcp.json"}
 
 
@@ -30,11 +30,6 @@ def pack(out_dir: Path, root: Path = ROOT) -> Path:
                 continue
             tar.add(root / name, arcname=name)
     return tarball
-
-
-def main_run_rows(tokens_per_s: float) -> int:
-    """How many 600-token rows train in 6 hours, at most 50,000."""
-    return min(50000, int(tokens_per_s * 21600 / 600))
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -83,7 +83,7 @@ def test_fingerprint_ignores_who_the_people_are():
 
 
 def test_fingerprint_counts_swapped_roles_as_the_same_puzzle():
-    """Numbering by first appearance is what the plan asks for: the same puzzle
+    """Numbering by first appearance is deliberate: the same puzzle
     with the two people exchanged teaches nothing the first one did not."""
     assert fingerprint("Meera is taller than Rahul.") == fingerprint("Rahul is taller than Meera.")
     assert fingerprint("Meera is taller than Rahul.") != fingerprint("Meera is shorter than Rahul.")
