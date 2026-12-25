@@ -83,3 +83,42 @@ refreshes after the deadline, so the ~25 GPU-hours left are all there will be,
 and a six-hour run that fails cannot be repeated and still leave time for the
 report, the video and the weights upload. Three hours of training leaves room
 for one full retry.
+
+## Scale sweep (partial merges of the run-2 adapter)
+
+From `results.json` of `kaggle_jobs/scalesweep/scalesweep.py`, kernel version 2,
+run 2026-12-25 on one T4. All twelve arms succeeded. One sample per puzzle, so
+these are the honest floor, without voting.
+
+Version 1 produced only the base arm: all three merge stages died on
+`ModuleNotFoundError: No module named 'trl'`, because `train.merge` imported
+`base_revision` from `train.sft`, which imports the trainer at module scope,
+and the evaluation environment installs `requirements.txt` plus accelerate and
+datasets only. The helper moved to `train.runlog` and version 2 ran clean.
+
+A merged model is `base + s * (fine-tune - base)`; `--scale` sets `s` by
+dividing `lora_alpha`, which `tests/test_merge_scale.py` pins as exact to
+7.5e-09 on a tiny model, with `s = 0` reproducing the base bit-for-bit.
+
+| scale | seen (15 fam) | harder (15 fam) | unseen (2 fam) | objective |
+|---|---|---|---|---|
+| 0.00 (base) | 0.5307 | 0.2747 | 0.8200 | 0.5184 |
+| 0.50 | 0.5587 | 0.2720 | 0.5600 | 0.4506 |
+| 0.75 | 0.6573 | 0.3453 | 0.5800 | 0.5154 |
+| 1.00 (run 2) | 0.6600 | 0.4173 | 0.5700 | **0.5424** |
+
+- Merge stages: 77.2 s, 32.7 s, 31.5 s (the first includes the base download)
+- Generation: 150-220 s for `seen` and `unseen`, 450-790 s for `harder`, which
+  generates longest because the model is least sure there
+- The base arm reproduced the earlier standalone measurement on `seen` (0.5307
+  both times) and `unseen` (0.8200 both times); `harder` came out 0.2747 against
+  0.265, so the harness is consistent to about a point
+- Scale 1.0 reproduced run 2's standalone numbers: `seen` 0.660 both times,
+  `unseen` 0.570 both times, `harder` 0.4173 against 0.421
+
+**Reading.** `unseen` does not slope, it cliffs: 0.560, 0.580 and 0.570 at
+scales 0.5, 0.75 and 1.0 against 0.820 at zero. Three separately merged models
+agreeing within two points while the base sits 25 above them is why the drop is
+read as real rather than as noise on 100 items. `seen` and `harder` do rise with
+`s`, so scale 1.0 dominates: the full `unseen` price is paid at any `s > 0`, and
+only `s = 1` collects the full benefit. Scale 0.5 scores below not training.
