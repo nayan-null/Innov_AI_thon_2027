@@ -14,6 +14,20 @@ self-consistency voting.
 The full story, including a first run that scored *below* the untrained model,
 is in [`docs/report.pdf`](docs/report.pdf).
 
+## Submission
+
+| | |
+|---|---|
+| Model weights, version 1 | [Kaggle: `puzzle-sft-qwen3-1-7b`, `run2-mixed`](https://www.kaggle.com/models/nayanreddy05/puzzle-sft-qwen3-1-7b/Transformers/run2-mixed/1) |
+| Parameters | 1,720,574,976 |
+| SHA-256 of `model.safetensors` | `a7c6a3697733bf4ac902a3806d2b7ab36e787f6dc1b7dcb649aaa0aaffb3efd3` |
+| Report | [`docs/report.pdf`](docs/report.pdf) |
+| Video and slides | [`video/`](video/) |
+| AI tools used | Claude Code, and Gemini for the cover image of the slides |
+
+The same Kaggle page also holds `run1-generated-only`, our first attempt. It is
+not the submission.
+
 ## Approach
 
 **The training mix** (`configs/mixed.json`, 36,000 rows) has three parts, one for
@@ -125,6 +139,7 @@ only `id` and `question` kept. Score its `predictions.csv` with the kit's
 | `kaggle_jobs/` | training and evaluation as private Kaggle jobs |
 | `logs/` | logs of the run that produced the submitted weights |
 | `docs/` | the report, and the raw measurements behind it |
+| `video/` | the submission video and its slides |
 | `tests/` | `python -m pytest -q`, about 13 minutes |
 
 To read some generated puzzles:

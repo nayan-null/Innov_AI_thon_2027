@@ -20,7 +20,8 @@ No external puzzle dataset is used.
 
 | Tool | Use |
 |---|---|
-| Claude Code (Anthropic) | Coding assistant: wrote most of the code, including the generators and their wording templates, and helped with the experiments and documentation |
+| Claude Code (Anthropic) | Coding assistant: wrote most of the code, including the generators and their wording templates, and helped with the experiments, documentation, slides and video script |
+| Gemini (Google) | Generated the cover illustration of the slides in `video/` |
 
 The training text comes from the kit and from running the generators. No language
 model was sampled to produce training rows.
